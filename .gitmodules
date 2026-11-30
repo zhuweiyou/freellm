@@ -1,0 +1,4 @@
+[submodule "thirdparty/opencode2api"]
+	path = thirdparty/opencode2api
+	url = git@github.com:zhuweiyou/opencode2api.git
+	branch = ocproxy-dep

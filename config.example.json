@@ -1,0 +1,15 @@
+{
+  "listen": "127.0.0.1:8090",
+  "server_keys": ["change-this-ocproxy-key"],
+  "subscriptions": [
+    "https://example.com/subscription-a.yaml",
+    "https://example.com/subscription-b.yaml"
+  ],
+  "strategy": "fill-first",
+  "retry": 3,
+  "health_interval_sec": 600,
+  "refresh_interval_sec": 1800,
+  "connect_timeout_ms": 60000,
+  "upstream_anonymous": "https://opencode.ai/inference",
+  "log_level": "info"
+}
