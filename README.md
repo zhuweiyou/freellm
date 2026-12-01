@@ -89,7 +89,7 @@ git submodule update --init --recursive
 
 ```bash
 cd thirdparty/opencode2api
-git remote add upstream https://github.com/jasonxu114514/opencode2api.git  # 首次执行
+git remote add upstream git@github.com:jasonxu114514/opencode2api.git  # 首次执行
 git fetch upstream
 git merge upstream/main
 git push origin ocproxy-dep
