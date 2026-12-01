@@ -6,7 +6,7 @@ COPY go.mod go.sum ./
 COPY thirdparty/opencode2api/go.mod thirdparty/opencode2api/go.sum ./thirdparty/opencode2api/
 RUN go mod download
 COPY . .
-RUN CGO_ENABLED=0 go build -trimpath -o /out/ocproxy ./cmd/ocproxy
+RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/ocproxy ./cmd/ocproxy
 
 FROM alpine:3.22
 RUN apk add --no-cache ca-certificates tzdata && addgroup -S ocproxy && adduser -S -G ocproxy ocproxy

@@ -1,7 +1,7 @@
 .PHONY: build run test vet fmt clean
 
 build:
-	go build -o bin/ocproxy ./cmd/ocproxy
+	go build -trimpath -ldflags "-s -w" -o bin/ocproxy ./cmd/ocproxy
 
 run: build
 	./bin/ocproxy -config config.json
