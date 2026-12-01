@@ -1,6 +1,6 @@
 name: Release tag
 
-# 每次 main 拿到新提交（直接 push 或 PR 合并后的 push）就发一个小版本：
+# 每次 main 上的 Go 代码 / 构建产物相关文件有变更就发一个小版本：
 # 计算 v0.1.<N+1>，给该提交打 tag 并创建 GitHub Release，然后在同一个
 # Release workflow 内直接调用 publish-image.yml 构建版本镜像
 # （0.1.N / 0.1 / latest 指向同一个 digest）。
@@ -10,9 +10,20 @@ name: Release tag
 on:
   push:
     branches: [main]
-    paths-ignore:
-      - "**/*.md"
-      - ".github/**"
+    # 白名单：只有会影响发布产物的变更才自动发版。Go 源码、模块文件、
+    # 子模块、镜像构建文件（Dockerfile/.dockerignore）算；文档、workflow、
+    # Makefile、testdata、config.example.json 都不算。
+    paths:
+      - "**/*.go"
+      - "!**/*_test.go"
+      - "go.mod"
+      - "go.sum"
+      - "go.work"
+      - "go.work.sum"
+      - "thirdparty/**"
+      - ".gitmodules"
+      - "Dockerfile"
+      - ".dockerignore"
   workflow_call:
     inputs:
       ref:
