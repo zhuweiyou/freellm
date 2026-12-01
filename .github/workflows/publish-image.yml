@@ -194,7 +194,7 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=${{ matrix.arch }}
 
-      - name: Smoke test image (/healthz)
+      - name: Smoke test image (/ocproxy/health)
         run: |
           IMG="${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}"
           if [ "${{ github.event_name }}" = "pull_request" ]; then
@@ -237,13 +237,13 @@ jobs:
             "$IMAGE"
           ok=0
           for i in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:18090/healthz > /tmp/hz 2>/dev/null; then ok=1; break; fi
+            if curl -fsS http://127.0.0.1:18090/ocproxy/health > /tmp/hz 2>/dev/null; then ok=1; break; fi
             sleep 1
           done
           docker logs "smoke-${{ matrix.arch }}" || true
           docker rm -f "smoke-${{ matrix.arch }}" || true
-          if [ "$ok" != "1" ]; then echo "::error::/healthz smoke failed"; exit 1; fi
-          echo "healthz OK: $(cat /tmp/hz)"
+          if [ "$ok" != "1" ]; then echo "::error::/ocproxy/health smoke failed"; exit 1; fi
+          echo "health OK: $(cat /tmp/hz)"
 
       - name: Export digest
         if: github.event_name != 'pull_request'
