@@ -1,0 +1,139 @@
+name: Release tag
+
+# 每次 main 拿到新提交（直接 push 或 PR 合并后的 push）就发一个小版本：
+# 计算 v0.1.<N+1>，给该提交打 tag 并创建 GitHub Release，然后在同一个
+# Release workflow 内直接调用 publish-image.yml 构建版本镜像
+# （0.1.N / 0.1 / latest 指向同一个 digest）。
+#
+# 镜像发布不依赖 tag push 触发，而是由下面的 publish job 直接 workflow_call，
+# 避免「latest 构建和 tag 创建并行，latest 拿到上一个版本」的竞态。
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**/*.md"
+      - ".github/**"
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit to tag (defaults to the pushed commit)
+        type: string
+        default: ""
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# 串行发版：两次合并几乎同时到达时，避免都读到同一个 last tag 而撞号。
+concurrency:
+  group: release-tag
+  cancel-in-progress: false
+
+jobs:
+  # 测试门禁：绿了才 tag，保证 tag 绝不指向没通过测试的提交。
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          submodules: recursive
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Build
+        run: go build ./...
+      - name: Vet
+        run: go vet ./...
+      - name: Test
+        run: go test ./...
+
+  tag:
+    needs: test
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      already: ${{ steps.version.outputs.already }}
+      is_latest: ${{ steps.version.outputs.is_latest }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          fetch-depth: 0
+          # tag 推送用当前仓库的 GITHUB_TOKEN 即可（workflow 已声明 contents: write）
+          token: ${{ github.token }}
+
+      - name: Resolve target version
+        id: version
+        # 幂等：HEAD 若已带 v0.1.N tag（重跑 / 同一提交多次触发），就沿用该版本，
+        # 不再 +1；否则取现有最大 v0.1.N 再加一（首个版本 v0.1.1）。
+        run: |
+          git fetch --tags --force
+          EXISTING=$(git describe --tags --exact-match HEAD 2>/dev/null || true)
+          if echo "$EXISTING" | grep -qE '^v0\.1\.[0-9]+$'; then
+            LAST=$(git tag -l 'v0.1.*' --sort=-v:refname | head -n1)
+            {
+              echo "already=true"
+              echo "version=$EXISTING"
+              if [ "$LAST" = "$EXISTING" ]; then
+                echo "is_latest=true"
+              else
+                echo "is_latest=false"
+              fi
+            } >> "$GITHUB_OUTPUT"
+            echo "HEAD already tagged $EXISTING"
+          else
+            LAST=$(git tag -l 'v0.1.*' --sort=-v:refname | head -n1)
+            if [ -z "$LAST" ]; then NEXT=1; else N=${LAST#v0.1.}; NEXT=$((N + 1)); fi
+            {
+              echo "already=false"
+              echo "is_latest=true"
+              echo "version=v0.1.$NEXT"
+            } >> "$GITHUB_OUTPUT"
+            echo "Releasing v0.1.$NEXT (previous: ${LAST:-none})"
+          fi
+
+      - name: Tag and push
+        if: steps.version.outputs.already == 'false'
+        env:
+          NEW: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$NEW" -m "release $NEW"
+          git push origin "$NEW"
+          echo "Pushed $NEW"
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEW: ${{ steps.version.outputs.version }}
+        # 已存在则跳过（幂等）。
+        run: |
+          set -euo pipefail
+          if gh release view "$NEW" >/dev/null 2>&1; then
+            echo "Release $NEW already exists, nothing to do"
+          else
+            gh release create "$NEW" --title "$NEW" --verify-tag --generate-notes
+            echo "Created GitHub Release $NEW"
+          fi
+
+  # tag 创建成功后再构建镜像：latest / 版本 tag / sha 都指向同一个 digest。
+  publish:
+    needs: tag
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/publish-image.yml
+    with:
+      ref: ${{ needs.tag.outputs.version }}
+      version: ${{ needs.tag.outputs.version }}
+      publish_latest: ${{ needs.tag.outputs.is_latest == 'true' }}
+      skip_tests: true

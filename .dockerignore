@@ -1,0 +1,6 @@
+.git
+**/.git
+bin
+config.json
+.tmp
+*.log
