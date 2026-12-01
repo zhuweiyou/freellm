@@ -9,7 +9,7 @@ COPY . .
 RUN CGO_ENABLED=0 go build -trimpath -o /out/ocproxy ./cmd/ocproxy
 
 FROM alpine:3.22
-RUN apk add --no-cache ca-certificates tzdata && adduser -S -G ocproxy ocproxy
+RUN apk add --no-cache ca-certificates tzdata && addgroup -S ocproxy && adduser -S -G ocproxy ocproxy
 WORKDIR /app
 COPY --from=builder /out/ocproxy /usr/local/bin/ocproxy
 USER ocproxy
