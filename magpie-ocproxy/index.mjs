@@ -1,13 +1,12 @@
-// magpie provider plugin: one Clash subscription is one magpie account, and
-// one account is one magpie-ocproxy-sidecar process.
+// magpie provider plugin: one Clash subscription is one magpie account.
 //
 // This file is intentionally thin. All proxy semantics live in Go:
 // cmd/magpie-ocproxy-sidecar reuses internal/app and internal/proxypool, so
-// node selection is the same fill-first pool, health checks and subscription
-// refreshes as a normal ocproxy deployment. Node only:
-//   - asks for the subscription URL when the account is added,
-//   - starts/stops the sidecar for that account,
-//   - forwards magpie's OpenAI-compatible requests to the sidecar.
+// node selection is the same fill-first/round-robin pool, health checks and
+// subscription refreshes as a normal ocproxy deployment. Node only:
+//   - asks for the subscription URL and strategy when the account is added,
+//   - starts/reuses one sidecar process and its subscription instance,
+//   - forwards magpie's OpenAI-compatible requests to that instance.
 //
 // No limit is imposed on concurrency or usage: magpie's own account routing
 // handles failover, and the Go pool handles every request it receives.
@@ -20,6 +19,11 @@ const PROVIDER = "ocproxy"
 function subscriptionOf(auth) {
   if (!auth || typeof auth !== "object") return ""
   return String(auth.key || auth.metadata?.subscription || "").trim()
+}
+
+function strategyOf(auth) {
+  const value = String(auth?.metadata?.strategy ?? "").trim().toLowerCase()
+  return value === "round-robin" || value === "round_robin" ? "round-robin" : "fill-first"
 }
 
 export async function OcproxyPlugin({ client: magpie, directory } = {}) {
@@ -47,7 +51,7 @@ export async function OcproxyPlugin({ client: magpie, directory } = {}) {
         const subscription = subscriptionOf(auth)
         if (!subscription) return provider.models
         try {
-          const instance = await sidecars.ensure(subscription)
+          const instance = await sidecars.ensure(subscription, strategyOf(auth))
           const ids = await models.read(instance)
           if (!ids) {
             const fell = { ...provider.models }
@@ -81,19 +85,29 @@ export async function OcproxyPlugin({ client: magpie, directory } = {}) {
               validate: (value) =>
                 normalizeSubscription(value) ? undefined : "请输入 http(s):// 或 file:// 订阅地址",
             },
+            {
+              type: "select",
+              key: "strategy",
+              message: "网关策略",
+              options: [
+                { label: "填充优先（fill-first，默认）", value: "fill-first" },
+                { label: "轮询（round-robin）", value: "round-robin" },
+              ],
+            },
           ],
           async authorize(inputs) {
             const subscription = normalizeSubscription(inputs?.subscription)
             if (!subscription) {
               return { type: "failed", error: "请输入有效的订阅地址" }
             }
+            const strategy = strategyOf({ metadata: { strategy: inputs?.strategy } })
             return {
               type: "success",
               key: subscription,
               accountId: accountName(subscription),
               // magpie keeps metadata.email for API-key accounts; accountId
               // itself is not persisted for this sign-in type.
-              metadata: { subscription, email: accountName(subscription) },
+              metadata: { subscription, strategy, email: accountName(subscription) },
             }
           },
         },
@@ -111,15 +125,16 @@ export async function OcproxyPlugin({ client: magpie, directory } = {}) {
         const auth = await getAuth()
         const subscription = subscriptionOf(auth)
         if (!subscription) return {}
+        const strategy = strategyOf(auth)
 
-        const instance = await sidecars.ensure(subscription)
+        const instance = await sidecars.ensure(subscription, strategy)
         return {
           baseURL: `http://127.0.0.1:${instance.port}/v1`,
           apiKey: instance.key,
           async fetch(input, init = {}) {
             // Re-resolve per request: if a sidecar died and was restarted, the
             // loader's old port would be stale.
-            const fresh = await sidecars.ensure(subscription)
+            const fresh = await sidecars.ensure(subscription, strategy)
             const given = new URL(input instanceof Request ? input.url : String(input))
             const target = new URL(given.pathname + given.search, `http://127.0.0.1:${fresh.port}`)
             const headers = new Headers(init.headers ?? (input instanceof Request ? input.headers : undefined))
@@ -138,7 +153,7 @@ export async function OcproxyPlugin({ client: magpie, directory } = {}) {
         const subscription = subscriptionOf(auth)
         if (!subscription) return { windows: [] }
         try {
-          const health = await sidecars.health(subscription)
+          const health = await sidecars.health(subscription, strategyOf(auth))
           const nodes = health?.nodes ?? {}
           const total = Number(nodes.total ?? 0)
           const healthy = Number(nodes.healthy ?? 0)
@@ -177,4 +192,4 @@ export async function OcproxyPlugin({ client: magpie, directory } = {}) {
 }
 
 // Test hooks. Not a function, so magpie does not call it as a plugin.
-export const _internal = { PROVIDER, subscriptionOf, accountName, normalizeSubscription }
+export const _internal = { PROVIDER, subscriptionOf, strategyOf, accountName, normalizeSubscription }

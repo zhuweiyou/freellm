@@ -30,6 +30,11 @@ export function normalizeSubscription(value) {
   return raw
 }
 
+export function normalizeStrategy(value) {
+  const strategy = String(value ?? "").trim().toLowerCase()
+  return strategy === "round-robin" || strategy === "round_robin" || strategy === "rr" ? "round-robin" : "fill-first"
+}
+
 function shortHash(value) {
   return createHash("sha256").update(String(value)).digest("hex").slice(0, 6)
 }
@@ -234,18 +239,20 @@ export class SidecarManager {
     }
   }
 
-  async ensure(subscription) {
+  async ensure(subscription, strategy = "fill-first") {
     const key = normalizeSubscription(subscription)
     if (!key) throw new Error("订阅地址为空或格式不正确")
+    const wanted = normalizeStrategy(strategy)
 
     const cached = this.instances.get(key)
-    if (cached && (await this.#instanceHealthy(cached))) return cached
+    if (cached && cached.strategy === wanted && (await this.#instanceHealthy(cached))) return cached
 
-    const created = await this.#controlCall("POST", "/instances", { subscription: key })
+    const created = await this.#controlCall("POST", "/instances", { subscription: key, strategy: wanted })
     const entry = {
       id: String(created.id),
       port: Number(created.port),
       key: String(created.key),
+      strategy: String(created.strategy || wanted),
       subscription: key,
     }
     this.instances.set(key, entry)
@@ -260,17 +267,17 @@ export class SidecarManager {
     return res.json()
   }
 
-  async health(subscription) {
-    const entry = await this.ensure(subscription)
+  async health(subscription, strategy = "fill-first") {
+    const entry = await this.ensure(subscription, strategy)
     return this.#healthOf(entry)
   }
 
-  async restart(subscription) {
+  async restart(subscription, strategy = "fill-first") {
     const key = normalizeSubscription(subscription)
-    const entry = this.instances.get(key) ?? (await this.ensure(key))
+    const entry = this.instances.get(key) ?? (await this.ensure(key, strategy))
     await this.#controlCall("DELETE", `/instances/${encodeURIComponent(entry.id)}`)
     this.instances.delete(key)
-    const fresh = await this.ensure(key)
+    const fresh = await this.ensure(key, strategy)
     return this.#healthOf(fresh)
   }
 

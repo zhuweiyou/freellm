@@ -29,14 +29,47 @@ test("model table drops ids with a slash", () => {
   assert.equal(table["beam-free"].api.npm, "@ai-sdk/openai-compatible")
 })
 
+test("model metadata carries context, modalities and reasoning efforts", () => {
+  const table = models.table([
+    {
+      id: "meta-model",
+      context_window: 1_000_000,
+      max_input: 900_000,
+      max_output: 128_000,
+      metadata: { reasoning: true, tool_call: true, input_modalities: ["text", "image"] },
+      reasoning_efforts: ["low", "high", "max"],
+    },
+  ])
+  const model = table["meta-model"]
+  assert.equal(model.limit.context, 1_000_000)
+  assert.equal(model.limit.input, 900_000)
+  assert.equal(model.limit.output, 128_000)
+  assert.equal(model.capabilities.input.image, true)
+  assert.equal(model.capabilities.reasoning, true)
+  assert.deepEqual(Object.keys(model.variants), ["low", "high", "max"])
+  assert.equal(model.variants.max.reasoningEffort, "max")
+})
+
 test("config hook declares the provider without overwriting an existing one", async () => {
   const plugin = await OcproxyPlugin({ client: {}, directory: tmpdir() })
   const cfg = {}
   await plugin.config(cfg)
   assert.equal(cfg.provider.ocproxy.name, "ocproxy")
-  assert.ok(cfg.provider.ocproxy.models["beam-free"])
+  assert.ok(cfg.provider.ocproxy.models["deepseek-v4.1-flash-free"])
   assert.equal(plugin.auth.methods[0].keyless, true)
   assert.equal(plugin.auth.methods[0].prompts[0].type, "text")
+  assert.equal(plugin.auth.methods[0].prompts[1].type, "select")
+})
+
+test("strategyOf defaults to fill-first and accepts round-robin", () => {
+  assert.equal(_internal.strategyOf({
+    type: "api",
+    metadata: {},
+  }), "fill-first")
+  assert.equal(_internal.strategyOf({
+    type: "api",
+    metadata: { strategy: "round-robin" },
+  }), "round-robin")
 })
 
 test("subscriptionOf reads the saved key or metadata", () => {

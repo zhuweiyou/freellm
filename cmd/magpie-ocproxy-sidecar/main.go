@@ -31,11 +31,13 @@ import (
 
 	"github.com/zhuweiyou/ocproxy/internal/app"
 	appconfig "github.com/zhuweiyou/ocproxy/internal/config"
+	"github.com/zhuweiyou/ocproxy/internal/model"
 )
 
 type instanceResponse struct {
 	ID           string `json:"id"`
 	Subscription string `json:"subscription"`
+	Strategy     string `json:"strategy"`
 	Port         int    `json:"port"`
 	Key          string `json:"key"`
 	Status       string `json:"status"`
@@ -44,6 +46,7 @@ type instanceResponse struct {
 type instance struct {
 	id           string
 	subscription string
+	strategy     string
 	port         int
 	key          string
 	cancel       context.CancelFunc
@@ -109,6 +112,7 @@ func (s *controlServer) list(w http.ResponseWriter, _ *http.Request) {
 func (s *controlServer) create(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Subscription string `json:"subscription"`
+		Strategy     string `json:"strategy"`
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -120,7 +124,7 @@ func (s *controlServer) create(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "subscription is required"})
 		return
 	}
-	inst, err := s.ensure(subscription)
+	inst, err := s.ensure(subscription, strategyValue(req.Strategy))
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
@@ -148,14 +152,16 @@ func (s *controlServer) remove(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"status": "removed"})
 }
 
-func (s *controlServer) ensure(subscription string) (*instance, error) {
+func (s *controlServer) ensure(subscription, strategy string) (*instance, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	if existing := s.bySub[subscription]; existing != nil {
-		if s.healthy(existing) {
+		if existing.strategy == strategy && s.healthy(existing) {
 			return existing, nil
 		}
+		// A changed strategy needs a new pool: the old gateway would keep its
+		// selection behavior.
 		existing.cancel()
 		delete(s.bySub, subscription)
 		delete(s.byID, existing.id)
@@ -173,6 +179,7 @@ func (s *controlServer) ensure(subscription string) (*instance, error) {
 	cfg.Listen = fmt.Sprintf("127.0.0.1:%d", port)
 	cfg.ServerKeys = []string{key}
 	cfg.Subscriptions = []string{subscription}
+	cfg.Strategy = strategy
 	cfg.LogLevel = "info"
 	normalized, err := appconfig.Normalize(cfg)
 	if err != nil {
@@ -183,6 +190,7 @@ func (s *controlServer) ensure(subscription string) (*instance, error) {
 	inst := &instance{
 		id:           randomID(),
 		subscription: subscription,
+		strategy:     strategy,
 		port:         port,
 		key:          key,
 		cancel:       cancel,
@@ -251,9 +259,19 @@ func (i *instance) public() instanceResponse {
 	return instanceResponse{
 		ID:           i.id,
 		Subscription: i.subscription,
+		Strategy:     i.strategy,
 		Port:         i.port,
 		Key:          i.key,
 		Status:       status,
+	}
+}
+
+func strategyValue(value string) string {
+	switch model.ParseStrategy(strings.TrimSpace(value)) {
+	case model.StrategyRoundRobin:
+		return model.ConfigStrategyRoundRobin
+	default:
+		return model.ConfigStrategyFillFirst
 	}
 }
 
