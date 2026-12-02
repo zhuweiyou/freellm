@@ -112,7 +112,50 @@ export class SidecarManager {
     this.root = join(directory, ROOT)
     this.control = null
     this.instances = new Map()
+    this.providerOff = false
+    this.providerWatch = null
     process.once("exit", () => this.stopAllSync())
+  }
+
+  // watchProvider stops the shared sidecar when magpie turns this provider
+  // (or its plugin) off. Magpie does not call plugin hooks while a provider is
+  // off, so without this the Go health loops would keep running in the
+  // background. The provider/plugin switches are kept in magpie's own files.
+  watchProvider(provider, { intervalMs = 3000 } = {}) {
+    if (this.providerWatch) return
+    const tick = async () => {
+      let off = false
+      try {
+        const providers = JSON.parse(await readFile(join(this.directory, "providers.json"), "utf8"))
+        const entry = Array.isArray(providers?.providers)
+          ? providers.providers.find((item) => item?.id === provider)
+          : null
+        if (entry?.off === true) off = true
+      } catch {}
+      try {
+        const plugins = JSON.parse(await readFile(join(this.directory, "plugins.json"), "utf8"))
+        const entry = Array.isArray(plugins?.plugins)
+          ? plugins.plugins.find((item) => String(item?.spec ?? "").includes("magpie-ocproxy"))
+          : null
+        if (entry?.off === true) off = true
+      } catch {}
+      this.providerOff = off
+      if (off) await this.stopAll()
+    }
+    this.providerWatch = setInterval(tick, intervalMs)
+    this.providerWatch.unref?.()
+    void tick()
+  }
+
+  async stopAll() {
+    for (const key of [...this.instances.keys()]) {
+      await this.stop(key).catch(() => {})
+    }
+    const control = this.control
+    if (!control) return
+    this.control = null
+    await this.#killControl(control)
+    await rm(this.#controlPath(), { force: true }).catch(() => {})
   }
 
   #controlPath() {
@@ -240,6 +283,7 @@ export class SidecarManager {
   }
 
   async ensure(subscription, strategy = "fill-first") {
+    if (this.providerOff) throw new Error("provider is off")
     const key = normalizeSubscription(subscription)
     if (!key) throw new Error("订阅地址为空或格式不正确")
     const wanted = normalizeStrategy(strategy)

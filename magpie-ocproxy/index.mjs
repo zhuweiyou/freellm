@@ -33,6 +33,7 @@ export async function OcproxyPlugin({ client: magpie, directory } = {}) {
     } catch {}
   }
   const sidecars = new SidecarManager({ directory, log })
+  sidecars.watchProvider(PROVIDER)
 
   return {
     config: async (cfg) => {
@@ -159,7 +160,7 @@ export async function OcproxyPlugin({ client: magpie, directory } = {}) {
           const healthy = Number(nodes.healthy ?? 0)
           const cooling = Number(nodes.cooling ?? 0)
           const unknown = Number(nodes.unknown ?? 0)
-          const probing = total > 0 && unknown > 0 && healthy === 0
+          const probing = total > 0 && unknown > 0
           const out = {
             plan: `ocproxy · ${health?.strategy ?? "fill-first"} · ${total} 节点`,
             user: accountName(subscription),
@@ -169,9 +170,7 @@ export async function OcproxyPlugin({ client: magpie, directory } = {}) {
                 display:
                   total === 0
                     ? "订阅加载中…"
-                    : probing
-                      ? `正在探测节点… · 未知 ${unknown} / ${total}`
-                      : `健康 ${healthy} / ${total} 个节点 · 冷却 ${cooling} · 未知 ${unknown}`,
+                    : `${probing ? "正在探测 · " : ""}健康 ${healthy} / ${total} 个节点 · 冷却 ${cooling} · 未知 ${unknown}`,
                 aside: true,
               },
             ],
