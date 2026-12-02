@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"sync"
 	"time"
 
 	appconfig "github.com/zhuweiyou/ocproxy/internal/config"
@@ -19,6 +20,10 @@ import (
 	api "opencode2api/pkg/ocproxy"
 )
 
+// gatewayBuildMu guards the process-wide transport factory while each
+// gateway instance builds its own clients.
+var gatewayBuildMu sync.Mutex
+
 // Run loads config, starts the node pool and gateway, and serves until ctx is
 // cancelled.
 func Run(ctx context.Context, configPath string) error {
@@ -26,7 +31,13 @@ func Run(ctx context.Context, configPath string) error {
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
+	return RunConfig(ctx, cfg)
+}
 
+// RunConfig runs the same gateway from an already loaded and normalized
+// configuration. cmd/magpie-ocproxy-sidecar uses it directly so the sidecar
+// and the normal binary share every piece of startup behavior.
+func RunConfig(ctx context.Context, cfg appconfig.Config) error {
 	logger := newLogger(cfg.LogLevel)
 	store := newStatsStore()
 	pool := proxypool.New(
@@ -47,6 +58,11 @@ func Run(ctx context.Context, configPath string) error {
 	if err != nil {
 		return fmt.Errorf("generate internal key: %w", err)
 	}
+	// opencode2api installs its custom proxy transport factory process-wide,
+	// but gateway.New consumes it while the gateway is being built. Serialize
+	// setter + construction so several sidecar-hosted gateways can coexist in
+	// one process with their own node pools.
+	gatewayBuildMu.Lock()
 	api.SetProxyTransportFactory(func(name string, responseHeaderTimeout time.Duration) (*http.Client, *http.Client, error) {
 		regular, bun := upstream.NewClients(pool, time.Duration(cfg.ConnectTimeoutMS)*time.Millisecond)
 		return regular, bun, nil
@@ -58,6 +74,7 @@ func Run(ctx context.Context, configPath string) error {
 		Retry:             cfg.Retry,
 		LogLevel:          cfg.LogLevel,
 	}, logger)
+	gatewayBuildMu.Unlock()
 	if err != nil {
 		return fmt.Errorf("gateway initialization: %w", err)
 	}

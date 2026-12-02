@@ -1,0 +1,304 @@
+// Sidecar lifecycle for the magpie-ocproxy plugin.
+//
+// There is exactly one magpie-ocproxy-sidecar process per magpie plugin host.
+// That process hosts one independent ocproxy gateway instance per subscription
+// (its own node pool, fill-first rotation, health loop and refresh loop), so the
+// Node side only manages a single control process plus a map of subscriptions.
+
+import { spawn } from "node:child_process"
+import { createHash, randomBytes } from "node:crypto"
+import { existsSync, statSync, unlinkSync } from "node:fs"
+import { mkdir, readFile, writeFile } from "node:fs/promises"
+import { createServer } from "node:net"
+import { dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
+
+export const ROOT = "magpie-ocproxy"
+const here = dirname(fileURLToPath(import.meta.url))
+
+export function normalizeSubscription(value) {
+  const raw = String(value ?? "").trim()
+  if (!raw) return ""
+  let parsed
+  try {
+    parsed = new URL(raw)
+  } catch {
+    return ""
+  }
+  if (!["http:", "https:", "file:"].includes(parsed.protocol)) return ""
+  if (parsed.protocol !== "file:" && !parsed.hostname) return ""
+  return raw
+}
+
+function shortHash(value) {
+  return createHash("sha256").update(String(value)).digest("hex").slice(0, 6)
+}
+
+export function accountName(value) {
+  const raw = String(value ?? "").trim()
+  let host = "subscription"
+  try {
+    host = new URL(raw).hostname || "local"
+  } catch {}
+  return `${host}·${shortHash(raw)}`
+}
+
+function binaryName() {
+  return process.platform === "win32" ? "magpie-ocproxy-sidecar.exe" : "magpie-ocproxy-sidecar"
+}
+
+export function binaryCandidates(directory) {
+  const name = binaryName()
+  const candidates = []
+  if (process.env.OCPROXY_SIDECAR_BIN) candidates.push(process.env.OCPROXY_SIDECAR_BIN)
+  candidates.push(join(directory, ROOT, "bin", name))
+  // Running straight from the ocproxy repo: <repo>/magpie-ocproxy + <repo>/bin.
+  candidates.push(join(here, "..", "bin", name))
+  for (const path of String(process.env.PATH ?? "").split(process.platform === "win32" ? ";" : ":")) {
+    if (path) candidates.push(join(path, name))
+  }
+  return [...new Set(candidates)]
+}
+
+export function findBinary(directory) {
+  const found = binaryCandidates(directory).find((candidate) => {
+    try {
+      return existsSync(candidate) && statSync(candidate).isFile()
+    } catch {
+      return false
+    }
+  })
+  if (found) return found
+  throw new Error(
+    `找不到 ${binaryName()}：请先执行 ` +
+      `go build -o bin/${binaryName()} ./cmd/magpie-ocproxy-sidecar，` +
+      `或设置 OCPROXY_SIDECAR_BIN 指向它。`,
+  )
+}
+
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const server = createServer()
+    server.once("error", reject)
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address()
+      const port = typeof address === "object" && address ? address.port : 0
+      server.close(() => resolve(port))
+    })
+  })
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+async function readJSON(path) {
+  try {
+    return JSON.parse(await readFile(path, "utf8"))
+  } catch {
+    return null
+  }
+}
+
+export class SidecarManager {
+  constructor({ directory, log = () => {} } = {}) {
+    this.directory = directory
+    this.log = log
+    this.root = join(directory, ROOT)
+    this.control = null
+    this.instances = new Map()
+    process.once("exit", () => this.stopAllSync())
+  }
+
+  #controlPath() {
+    return join(this.root, "control.json")
+  }
+
+  async #controlHealthy(control) {
+    try {
+      const res = await fetch(`http://127.0.0.1:${control.port}/healthz`, {
+        signal: AbortSignal.timeout(800),
+      })
+      if (!res.ok) return false
+      const body = await res.json()
+      return body?.status === "ok"
+    } catch {
+      return false
+    }
+  }
+
+  async #saveControl(control) {
+    const path = this.#controlPath()
+    await mkdir(dirname(path), { recursive: true })
+    await writeFile(
+      path,
+      JSON.stringify({ pid: control.child?.pid ?? control.pid ?? 0, port: control.port, key: control.key }, null, 2) + "\n",
+      { mode: 0o600 },
+    )
+  }
+
+  async #killControl(control) {
+    if (!control) return
+    if (control.child && control.child.exitCode === null) {
+      try {
+        control.child.kill()
+      } catch {}
+      for (let i = 0; i < 20 && control.child.exitCode === null; i++) await sleep(100)
+      if (control.child.exitCode === null) {
+        try {
+          control.child.kill("SIGKILL")
+        } catch {}
+      }
+      return
+    }
+    if (control.pid) {
+      try {
+        process.kill(control.pid)
+      } catch {}
+    }
+  }
+
+  async #ensureControl() {
+    if (this.control && (await this.#controlHealthy(this.control))) return this.control
+    if (this.control) {
+      await this.#killControl(this.control)
+      this.control = null
+    }
+
+    // A sidecar left by a previous plugin host can be adopted: its control
+    // port and key are on disk, and its instances are still in its memory.
+    const saved = await readJSON(this.#controlPath())
+    if (saved?.port && saved?.key && (await this.#controlHealthy(saved))) {
+      this.control = { ...saved, child: null }
+      return this.control
+    }
+    if (saved?.pid) {
+      try {
+        process.kill(saved.pid)
+      } catch {}
+    }
+
+    const port = await freePort()
+    const key = `sk-control-${randomBytes(24).toString("hex")}`
+    const binary = findBinary(this.directory)
+    this.log("starting magpie-ocproxy-sidecar control process")
+    const child = spawn(binary, ["-listen", `127.0.0.1:${port}`, "-key", key], {
+      stdio: "ignore",
+      windowsHide: true,
+    })
+    const control = { port, key, pid: child.pid ?? 0, child }
+
+    const deadline = Date.now() + 30_000
+    while (Date.now() < deadline) {
+      if (child.exitCode !== null) {
+        throw new Error(`magpie-ocproxy-sidecar 启动失败（退出码 ${child.exitCode}）`)
+      }
+      if (await this.#controlHealthy(control)) {
+        await this.#saveControl(control)
+        this.control = control
+        return control
+      }
+      await sleep(150)
+    }
+    try {
+      child.kill("SIGKILL")
+    } catch {}
+    throw new Error("magpie-ocproxy-sidecar 控制端口启动超时")
+  }
+
+  async #controlCall(method, path, body) {
+    const control = await this.#ensureControl()
+    const headers = { "x-magpie-key": control.key, accept: "application/json" }
+    if (body !== undefined) headers["content-type"] = "application/json"
+    const res = await fetch(`http://127.0.0.1:${control.port}${path}`, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(60_000),
+    })
+    const payload = await res.json().catch(() => null)
+    if (!res.ok) throw new Error(payload?.error || `sidecar control 返回 ${res.status}`)
+    return payload
+  }
+
+  async #instanceHealthy(entry) {
+    try {
+      const res = await fetch(`http://127.0.0.1:${entry.port}/ocproxy/health`, {
+        signal: AbortSignal.timeout(1000),
+      })
+      if (!res.ok) return false
+      const body = await res.json()
+      return body?.status === "ok"
+    } catch {
+      return false
+    }
+  }
+
+  async ensure(subscription) {
+    const key = normalizeSubscription(subscription)
+    if (!key) throw new Error("订阅地址为空或格式不正确")
+
+    const cached = this.instances.get(key)
+    if (cached && (await this.#instanceHealthy(cached))) return cached
+
+    const created = await this.#controlCall("POST", "/instances", { subscription: key })
+    const entry = {
+      id: String(created.id),
+      port: Number(created.port),
+      key: String(created.key),
+      subscription: key,
+    }
+    this.instances.set(key, entry)
+    return entry
+  }
+
+  async #healthOf(entry) {
+    const res = await fetch(`http://127.0.0.1:${entry.port}/ocproxy/health`, {
+      signal: AbortSignal.timeout(3000),
+    })
+    if (!res.ok) throw new Error(`ocproxy /ocproxy/health 返回 ${res.status}`)
+    return res.json()
+  }
+
+  async health(subscription) {
+    const entry = await this.ensure(subscription)
+    return this.#healthOf(entry)
+  }
+
+  async restart(subscription) {
+    const key = normalizeSubscription(subscription)
+    const entry = this.instances.get(key) ?? (await this.ensure(key))
+    await this.#controlCall("DELETE", `/instances/${encodeURIComponent(entry.id)}`)
+    this.instances.delete(key)
+    const fresh = await this.ensure(key)
+    return this.#healthOf(fresh)
+  }
+
+  async stop(subscription) {
+    const key = normalizeSubscription(subscription)
+    if (!key) return
+    const entry = this.instances.get(key)
+    this.instances.delete(key)
+    if (entry) {
+      try {
+        await this.#controlCall("DELETE", `/instances/${encodeURIComponent(entry.id)}`)
+      } catch {}
+    }
+  }
+
+  stopAllSync() {
+    const control = this.control
+    if (!control) return
+    this.control = null
+    this.instances.clear()
+    try {
+      control.child?.kill()
+    } catch {}
+    try {
+      if (!control.child && control.pid) process.kill(control.pid)
+    } catch {}
+    try {
+      unlinkSync(this.#controlPath())
+    } catch {}
+  }
+}

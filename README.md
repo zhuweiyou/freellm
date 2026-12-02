@@ -96,3 +96,17 @@ git push origin ocproxy-dep
 ```
 
 然后在本仓库提交新的 submodule 指针。`ocproxy` 本身不 merge 上游。
+
+## magpie 插件
+
+`magpie-ocproxy/` 是 magpie 的供应商插件：一个 Clash 订阅地址就是一个 magpie 账号。
+
+安装：
+
+```bash
+go install ./cmd/magpie-ocproxy-sidecar
+magpie plugin add ./magpie-ocproxy
+magpie plugin login ocproxy
+```
+
+详见 [`magpie-ocproxy/README.md`](magpie-ocproxy/README.md)。
