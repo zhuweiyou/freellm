@@ -81,10 +81,9 @@ export async function OcproxyPlugin({ client: magpie, directory } = {}) {
             {
               type: "text",
               key: "subscription",
-              message: "Clash 订阅地址",
-              placeholder: "https://example.com/subscription.yaml",
-              validate: (value) =>
-                normalizeSubscription(value) ? undefined : "请输入 http(s):// 或 file:// 订阅地址",
+              message: "Clash 订阅地址或本地 yml 路径",
+              placeholder: "支持 http(s):// 或本地 yml 路径",
+              validate: (value) => (String(value ?? "").trim() ? undefined : "请输入订阅地址或本地 yml 路径"),
             },
             {
               type: "select",

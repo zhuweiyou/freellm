@@ -8,9 +8,9 @@
 import { spawn } from "node:child_process"
 import { createHash, randomBytes } from "node:crypto"
 import { existsSync, statSync, unlinkSync } from "node:fs"
-import { mkdir, readFile, writeFile } from "node:fs/promises"
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import { createServer } from "node:net"
-import { dirname, join } from "node:path"
+import { basename, dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 
 export const ROOT = "magpie-ocproxy"
@@ -19,14 +19,17 @@ const here = dirname(fileURLToPath(import.meta.url))
 export function normalizeSubscription(value) {
   const raw = String(value ?? "").trim()
   if (!raw) return ""
-  let parsed
-  try {
-    parsed = new URL(raw)
-  } catch {
-    return ""
+  // file:// URLs are converted to a local path; everything else is passed
+  // through. The Go side owns subscription parsing and reports its own error.
+  if (raw.startsWith("file://")) {
+    try {
+      let path = decodeURIComponent(new URL(raw).pathname)
+      if (process.platform === "win32" && /^\/[A-Za-z]:\//.test(path)) path = path.slice(1)
+      return path || raw
+    } catch {
+      return raw
+    }
   }
-  if (!["http:", "https:", "file:"].includes(parsed.protocol)) return ""
-  if (parsed.protocol !== "file:" && !parsed.hostname) return ""
   return raw
 }
 
@@ -44,7 +47,9 @@ export function accountName(value) {
   let host = "subscription"
   try {
     host = new URL(raw).hostname || "local"
-  } catch {}
+  } catch {
+    host = basename(raw) || "local"
+  }
   return `${host}·${shortHash(raw)}`
 }
 

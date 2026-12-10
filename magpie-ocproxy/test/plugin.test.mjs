@@ -6,13 +6,13 @@ import { OcproxyPlugin, _internal } from "../index.mjs"
 import * as models from "../models.mjs"
 import { accountName, normalizeSubscription } from "../sidecar.mjs"
 
-test("subscription URLs accept http, https and file only", () => {
+test("subscription input accepts URLs and local paths", () => {
   assert.equal(normalizeSubscription("https://example.com/sub.yaml"), "https://example.com/sub.yaml")
   assert.equal(normalizeSubscription("http://example.com/sub.yaml"), "http://example.com/sub.yaml")
-  assert.equal(normalizeSubscription("file:///tmp/sub.yaml"), "file:///tmp/sub.yaml")
-  assert.equal(normalizeSubscription("ftp://example.com/sub.yaml"), "")
+  assert.equal(normalizeSubscription("file:///tmp/sub.yaml"), "/tmp/sub.yaml")
+  assert.equal(normalizeSubscription("C:/work/sub.yaml"), "C:/work/sub.yaml")
+  assert.equal(normalizeSubscription("/tmp/sub.yaml"), "/tmp/sub.yaml")
   assert.equal(normalizeSubscription(""), "")
-  assert.equal(normalizeSubscription("not a url"), "")
 })
 
 test("accounts on the same host but different subscriptions are distinct", () => {
