@@ -8,8 +8,11 @@ import (
 	"fmt"
 	"log"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -41,6 +44,14 @@ func Run(ctx context.Context, configPath string) error {
 func RunConfig(ctx context.Context, cfg appconfig.Config) error {
 	logger := newLogger(cfg.LogLevel)
 	store := newStatsStore()
+
+	// Which channels this instance mounts: empty cfg.Channels means all.
+	channels := cfg.Channels
+	if len(channels) == 0 {
+		channels = appconfig.AllChannels
+	}
+	wantOpencode, wantKilo := channelSet(channels)
+
 	pool := proxypool.New(
 		cfg.Subscriptions,
 		time.Duration(cfg.HealthIntervalSec)*time.Second,
@@ -50,6 +61,9 @@ func RunConfig(ctx context.Context, cfg appconfig.Config) error {
 		printfLogger{},
 	)
 	pool.SetRetry(cfg.Retry)
+	// Health-probe only the upstreams of the channels this instance mounts, so a
+	// kilo-only server probes the kilo upstream (not opencode.ai) and vice versa.
+	pool.SetProbeTargets(channelProbeTargets(cfg, wantOpencode, wantKilo))
 	if err := pool.Start(ctx); err != nil {
 		return fmt.Errorf("subscription load: %w", err)
 	}
@@ -59,15 +73,6 @@ func RunConfig(ctx context.Context, cfg appconfig.Config) error {
 	if err != nil {
 		return fmt.Errorf("generate internal key: %w", err)
 	}
-
-	// A normal server mounts every channel at once (opencode + kilo) on one port
-	// and merges their model catalogs; the sidecar can restrict an instance to a
-	// single channel via the internal cfg.Channels.
-	channels := cfg.Channels
-	if len(channels) == 0 {
-		channels = appconfig.AllChannels
-	}
-	wantOpencode, wantKilo := channelSet(channels)
 
 	var opencodeHandler http.Handler
 	var kiloGateway *kilo.Gateway
@@ -159,6 +164,37 @@ func channelSet(channels []string) (opencodeOn, kiloOn bool) {
 		}
 	}
 	return
+}
+
+// channelProbeTargets returns the upstream endpoints a node must reach for the
+// channels this instance mounts: opencode uses cfg.UpstreamAnonymous's host,
+// kilo uses cfg.UpstreamKilo's host. Empty means the pool falls back to its
+// default target.
+func channelProbeTargets(cfg appconfig.Config, wantOpencode, wantKilo bool) []proxypool.ProbeTarget {
+	var targets []proxypool.ProbeTarget
+	if wantOpencode {
+		if t, ok := probeTargetFromURL(cfg.UpstreamAnonymous); ok {
+			targets = append(targets, t)
+		}
+	}
+	if wantKilo {
+		if t, ok := probeTargetFromURL(cfg.UpstreamKilo); ok {
+			targets = append(targets, t)
+		}
+	}
+	return targets
+}
+
+func probeTargetFromURL(raw string) (proxypool.ProbeTarget, bool) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Hostname() == "" {
+		return proxypool.ProbeTarget{}, false
+	}
+	port := u.Port()
+	if port == "" {
+		port = "443"
+	}
+	return proxypool.ProbeTarget{Addr: net.JoinHostPort(u.Hostname(), port), ServerName: u.Hostname()}, true
 }
 
 func newLogger(level string) *slog.Logger {

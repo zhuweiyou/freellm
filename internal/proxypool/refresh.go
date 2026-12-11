@@ -132,7 +132,7 @@ func (p *Pool) probeCandidates(entries []model.Dialer) map[string]nodeProbeResul
 		go func() {
 			defer wg.Done()
 			for d := range jobs {
-				ok, latency := probeNode(p.baseCtx, d)
+				ok, latency := p.probeNode(p.baseCtx, d)
 				mu.Lock()
 				results[d.Key()] = nodeProbeResult{healthy: ok, latency: latency}
 				mu.Unlock()

@@ -131,7 +131,7 @@ func (p *Pool) probeBatch(entries []model.Dialer, initial bool) int {
 		go func() {
 			defer wg.Done()
 			for d := range jobs {
-				ok, latency := probeNode(p.baseCtx, d)
+				ok, latency := p.probeNode(p.baseCtx, d)
 				p.mu.Lock()
 				st := p.states[d.Key()]
 				if st == nil {
@@ -169,15 +169,48 @@ func (p *Pool) probeBatch(entries []model.Dialer, initial bool) int {
 	return healthy
 }
 
-// probeNode 做两段真实 TLS 握手：先 1.1.1.1 验隧道，再 opencode.ai 验目标可达。
-// 只握手不发 HTTP，不消耗上游额度。
-func probeNode(ctx context.Context, d model.Dialer) (bool, time.Duration) {
+// ProbeTarget is one upstream endpoint a node must reach to be considered
+// healthy for the enabled channels.
+type ProbeTarget struct {
+	Addr       string // host:port
+	ServerName string // TLS SNI
+	Insecure   bool
+}
+
+// defaultProbeTargets keeps the historic single-target behavior for callers that
+// never call SetProbeTargets (e.g. unit tests exercising the pool directly).
+var defaultProbeTargets = []ProbeTarget{{Addr: "opencode.ai:443", ServerName: "opencode.ai"}}
+
+// SetProbeTargets sets the upstream endpoints a node must reach to be healthy.
+// The server passes the targets of the channels it mounts, so a kilo-only server
+// only probes the kilo upstream (not opencode). An empty list falls back to the
+// default. Call it before Start so the first probe uses the right targets.
+func (p *Pool) SetProbeTargets(targets []ProbeTarget) {
+	p.mu.Lock()
+	p.probeTargets = targets
+	p.mu.Unlock()
+}
+
+func (p *Pool) targets() []ProbeTarget {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.probeTargets) == 0 {
+		return defaultProbeTargets
+	}
+	return p.probeTargets
+}
+
+// probeNode 做真实 TLS 握手：先 1.1.1.1 验隧道，再对每个已启用渠道的上游验目标
+// 可达。只握手不发 HTTP，不消耗上游额度；任一目标不可达即判该节点不健康。
+func (p *Pool) probeNode(ctx context.Context, d model.Dialer) (bool, time.Duration) {
 	started := time.Now()
 	if err := tlsProbe(ctx, d, "1.1.1.1:443", "1.1.1.1", true); err != nil {
 		return false, 0
 	}
-	if err := tlsProbe(ctx, d, "opencode.ai:443", "opencode.ai", false); err != nil {
-		return false, 0
+	for _, target := range p.targets() {
+		if err := tlsProbe(ctx, d, target.Addr, target.ServerName, target.Insecure); err != nil {
+			return false, 0
+		}
 	}
 	return true, time.Since(started)
 }

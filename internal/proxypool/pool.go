@@ -81,6 +81,7 @@ type Pool struct {
 	probeOnce      sync.Once
 	probeReady     chan struct{}
 	probeReadyOnce sync.Once
+	probeTargets   []ProbeTarget
 	probeRunMu     sync.Mutex
 	firstWait      time.Duration
 	skipProbe      bool
