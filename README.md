@@ -117,5 +117,6 @@ docker run -d --name freellm -p 8090:8090 \
 - 服务端是**合并列表**：opencode 与 kilo 的免费模型合并在一个列表里（同名按 id 去重）；直接用列表里的模型名请求即可，网关自动路由到对应渠道。
 - magpie 插件里是**两张独立供应商卡**，模型按卡区分。
 - kilo 渠道的模型名**原样保留上游 id**（含 `/`，如 `kilo-auto/free`），选择时照常用即可。
+- 健康检查按**启用的渠道**选探测目标：只开 kilo 就只探 `ai-gateway.kilo.ai`，只开 opencode 就只探 `opencode.ai`（见下方 `channels`）。
 - 模型目录是**内置**的（不实时拉上游）；上游更新时按 `AGENTS.md` 第 12 节重新写入各渠道的 `models.go` 再重编译。
 - 更详细的实现、目录结构和开发方式见 [`AGENTS.md`](AGENTS.md)。

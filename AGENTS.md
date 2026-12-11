@@ -52,6 +52,11 @@ thirdparty/opencode2api/      # git submodule，opencode 渠道专用
 
 `channels` 配置项可限制服务端挂载的渠道（空/省略 = 全部）；magpie sidecar 仍用同一字段把实例限定到单渠道。
 
+**健康检查按渠道选目标**（`proxypool`）：节点探测只探**已启用渠道**的上游——opencode → `opencode.ai:443`、
+kilo → `ai-gateway.kilo.ai:443`（各自上游地址的 host，仍先做 `1.1.1.1:443` 验隧道）。所以只开 kilo 只探
+kilo 上游、不会再去探 `opencode.ai`；两个渠道都开就是两个都探（任一不可达即判该节点不健康）。目标由
+`app.channelProbeTargets` 依据 `channels` 生成，经 `pool.SetProbeTargets` 注入。
+
 ## 4. opencode 渠道
 
 - `internal/opencode/roundtripper.go`：`NewClients(pool, timeout)` 返回 regular / bun 两个
