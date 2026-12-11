@@ -12,14 +12,14 @@ import (
 	"github.com/zhuweiyou/freellm/internal/opencode"
 )
 
-// modelFetchTimeout bounds each upstream /v1/models lookup on a cache miss.
+// modelFetchTimeout bounds each in-process /v1/models lookup on a cache miss.
 const modelFetchTimeout = 5 * time.Second
 
-// modelCache keeps the last successful upstream model list per channel in
-// memory for one gateway instance. The list is fetched from the upstream once
-// (through the proxy nodes) and then served from memory on subsequent requests —
-// no local built-in list, no fallback. It is per-instance (not process-global)
-// because one sidecar process hosts several instances with different pools.
+// modelCache memoizes each channel's /v1/models rows for one gateway instance.
+// The rows come from the channel's built-in model table (opencode.BuiltinModelRows
+// / kilo builtinModels) served by the channel handler in-process — there is no
+// upstream network call. It is per-instance because one sidecar process hosts
+// several instances with different channels.
 type modelCache struct {
 	mu     sync.Mutex
 	byChan map[string][]any
@@ -29,9 +29,9 @@ func newModelCache() *modelCache {
 	return &modelCache{byChan: make(map[string][]any)}
 }
 
-// rows returns the in-memory rows for a channel, fetching them from the upstream
-// (through the proxy nodes) only on a miss. An empty result is not cached, so a
-// later request retries.
+// rows returns the in-memory rows for a channel, filling them on first use by
+// calling the channel handler's /v1/models in-process (built-in table, no
+// network). An empty result is not cached, so a later request retries.
 func (c *modelCache) rows(channel string, next http.Handler, internalKey string, ctx context.Context) []any {
 	c.mu.Lock()
 	rows, ok := c.byChan[channel]

@@ -147,7 +147,7 @@ opencode / kilo 两路的 `/v1/models` 都直接返回内置数据（opencode：
   `/instances {channel, subscription, strategy}` 拿到某个 loopback 端口的网关实例；`health/restart/stop`
   同理带 channel。控制进程可被新插件 host 通过 `control.json` 认领。
 - `models.mjs`：只有 `read(instance)`，`fetch` 实例的 `/magpie/models` 并原样返回 Go 生成的 magpie
-  模型表。**没有任何模型名/上下文/形状逻辑**（全部在 Go 的 `internal/catalog`）。
+  模型表。**没有任何模型名/上下文/形状逻辑**（数据在各渠道 `models.go`，形状转换在 `internal/catalog`）。
 - 账号 = 一个 Clash 订阅；`auth.methods[0]` 是 keyless 的订阅输入 + 策略选择，无 channel 选择。
 
 ## 10. 构建 / 测试

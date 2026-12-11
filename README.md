@@ -7,11 +7,41 @@
 
 两个渠道的模型合并在一起，用同一个端口、同一个 Key 提供；请求按模型名自动路由到对应渠道。
 
-有两种用法：**服务端部署**（本地或 Docker），或 **magpie 插件**。
+<p align="center">
+  <img src="assets/magpie-opencode.png" alt="FreeLLM OpenCode · magpie 供应商卡片（10 个免费模型）" width="48%" />
+  <img src="assets/magpie-kilo.png" alt="FreeLLM Kilo · magpie 供应商卡片（13 个免费模型）" width="48%" />
+</p>
+
+有两种用法：**magpie 插件**（图形化管理，推荐），或**服务端部署**（本地 / Docker）。
 
 ---
 
-## 一、服务端部署（本地 / Docker）
+## 一、magpie 插件
+
+适合：用 [magpie](https://usemagpie.ai) 统一管理账号、路由和故障切换。
+
+### 1. 安装
+
+```bash
+go install ./cmd/magpie-freellm-sidecar
+magpie plugin add ./magpie-freellm
+```
+
+### 2. 添加账号
+
+装好后 magpie 供应商列表里会出现两张卡：**FreeLLM OpenCode** 和 **FreeLLM Kilo**（见上方截图）。
+
+- 在哪张卡下添加账号，就用哪个渠道
+- 账号凭据填 **Clash 订阅地址**（支持 `http(s)://` 或本地 yml 路径）
+- 下一步选网关策略：填充优先（默认）或轮询
+- 每个订阅 = 一个独立账号，账号之间由 magpie 负责路由和切换
+- 同一个订阅可以同时加到两个渠道，互不影响
+
+两个渠道的模型在 magpie 里合并展示，选择模型时无需关心它来自哪个渠道。
+
+---
+
+## 二、服务端部署（本地 / Docker）
 
 适合：自己起一个 API 网关给各类客户端（OpenAI SDK、Cherry Studio、NextChat、OpenCode 等）用。
 
@@ -68,36 +98,11 @@ docker run -d --name freellm -p 8090:8090 \
 
 ---
 
-## 二、magpie 插件
-
-适合：用 [magpie](https://usemagpie.ai) 统一管理账号、路由和故障切换。
-
-### 1. 安装
-
-```bash
-go install ./cmd/magpie-freellm-sidecar
-magpie plugin add ./magpie-freellm
-```
-
-### 2. 添加账号
-
-装好后 magpie 供应商列表里会出现两张卡：**FreeLLM OpenCode** 和 **FreeLLM Kilo**。
-
-- 在哪张卡下添加账号，就用哪个渠道
-- 账号凭据填 **Clash 订阅地址**（支持 `http(s)://` 或本地 yml 路径）
-- 下一步选网关策略：填充优先（默认）或轮询
-- 每个订阅 = 一个独立账号，账号之间由 magpie 负责路由和切换
-- 同一个订阅可以同时加到两个渠道，互不影响
-
-两个渠道的模型在 magpie 里合并展示，选择模型时无需关心它来自哪个渠道。
-
----
-
 ## 说明
 
 - 只暴露**免费模型**：opencode 的免费通道、kilo 的匿名免费层。
 - 服务端是**合并列表**：opencode 与 kilo 的免费模型合并在一个列表里（同名按 id 去重）；直接用列表里的模型名请求即可，网关自动路由到对应渠道。
 - magpie 插件里是**两张独立供应商卡**，模型按卡区分。
 - kilo 渠道的模型名**原样保留上游 id**（含 `/`，如 `kilo-auto/free`），选择时照常用即可。
-- 模型目录是**内置**的（不实时拉上游）；上游更新时按 `AGENTS.md` 第 12 节重新写入 `models.go` / `builtin.go` 再重编译。
+- 模型目录是**内置**的（不实时拉上游）；上游更新时按 `AGENTS.md` 第 12 节重新写入各渠道的 `models.go` 再重编译。
 - 更详细的实现、目录结构和开发方式见 [`AGENTS.md`](AGENTS.md)。

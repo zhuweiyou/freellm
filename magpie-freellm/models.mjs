@@ -1,8 +1,10 @@
 // Thin fetch of the magpie model table from the freellm gateway.
 //
-// All model data and shaping live in Go (internal/catalog + the /magpie/models
-// endpoint on each sidecar instance). This file only grabs the ready-made table;
-// it does not know model names, contexts, modalities or capabilities.
+// All model data and shaping live in Go: the per-channel built-in tables
+// (internal/opencode/models.go, internal/kilo/models.go) plus internal/catalog
+// and the /magpie/models endpoint on each sidecar instance. This file only grabs
+// the ready-made table; it does not know model names, contexts, modalities or
+// capabilities.
 
 export async function read(instance, { timeoutMs = 15_000 } = {}) {
   const headers = { accept: "application/json" }
