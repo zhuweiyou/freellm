@@ -29,9 +29,9 @@ magpie plugin add ./magpie-freellm
 
 ### 2. 添加账号
 
-装好后 magpie 供应商列表里会出现两张卡：**FreeLLM OpenCode** 和 **FreeLLM Kilo**（见上方截图）。
+装好后在 magpie 里打开 **供应商 → 添加供应商 → 来自插件**，能看到 **FreeLLM OpenCode** 和 **FreeLLM Kilo** 两个供应商；选择其中一个添加账号（填订阅）即可。
 
-- 在哪张卡下添加账号，就用哪个渠道
+- 在哪个供应商下添加账号，就用哪个渠道
 - 账号凭据填 **Clash 订阅地址**（支持 `http(s)://` 或本地 yml 路径）
 - 下一步选网关策略：填充优先（默认）或轮询
 - 每个订阅 = 一个独立账号，账号之间由 magpie 负责路由和切换
@@ -81,6 +81,17 @@ make build
 ```
 
 ### 3. Docker 运行
+
+**方式一：直接拉取已构建镜像（推荐）**
+
+```bash
+docker pull ghcr.io/zhuweiyou/freellm:latest
+docker run -d --name freellm -p 8090:8090 \
+  -v "$PWD/config.json:/app/config.json:ro" \
+  ghcr.io/zhuweiyou/freellm:latest
+```
+
+**方式二：从源码自行构建**
 
 ```bash
 docker build -t freellm .

@@ -8,8 +8,7 @@
   "files": [
     "index.mjs",
     "sidecar.mjs",
-    "models.mjs",
-    "README.md"
+    "models.mjs"
   ],
   "keywords": [
     "opencode",
