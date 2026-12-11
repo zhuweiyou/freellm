@@ -6,20 +6,6 @@ import (
 	"testing"
 )
 
-func TestPublicID(t *testing.T) {
-	cases := map[string]string{
-		"kilo-auto/free":   "kilo-auto-free",
-		"openrouter/free":  "openrouter-free",
-		"anthropic/x:free": "anthropic-x:free",
-		"plain-model:free": "plain-model:free",
-	}
-	for in, want := range cases {
-		if got := publicID(in); got != want {
-			t.Errorf("publicID(%q)=%q want %q", in, got, want)
-		}
-	}
-}
-
 func TestIsFreeID(t *testing.T) {
 	free := []string{"kilo-auto/free", "openrouter/free", "anything:free", "Foo:Free"}
 	for _, id := range free {

@@ -27,9 +27,9 @@ internal/
   config/                     # 配置加载/归一化（含内部 Channels 字段）
   model/                      # 领域模型：Dialer 接口、Strategy、NodeInfo、状态分类
   proxypool/                  # 订阅解析 + 节点拨号 + 池化（健康检查/冷却/刷新/选路）
-  opencode/                   # opencode 渠道：把池子接到 opencode2api 的自定义 transport
-  kilo/                       # kilo 渠道：上游请求/整形/SSE（见第 5 节）
-  catalog/                    # 仅模型形状转换（上游 OpenAI 行 → magpie 形状），不含任何内置模型表
+  opencode/                   # opencode 渠道：transport + 内置模型表（models.go）
+  kilo/                       # kilo 渠道：上游请求/整形/SSE + 内置模型表（models.go，见第 5 节）
+  catalog/                    # 仅模型形状转换（不含模型表）
   app/                        # 组装：pool + 渠道 handler + HTTP 服务
     app.go                    # RunConfig：按渠道集合构建 handler
     multiplex.go              # 多渠道合并 handler（多 /v1/models、按模型路由 chat）
@@ -73,29 +73,35 @@ thirdparty/opencode2api/      # git submodule，opencode 渠道专用
 - **响应**：流式逐帧把 `reasoning` 镜像成 `reasoning_content`（`sseMirror`）；非流式把上游 SSE 聚合成
   一个 `chat.completion`（`sseCollector`）或给 JSON 补 `reasoning_content`（`decorateJSON`）。
 - **错误**：上游非 2xx 翻成 OpenAI 风格错误体（`upstreamErrorBody`）。
-- **模型目录**：`GET /models` 只保留免费模型（`isFree` 字段优先，其次 `kilo-auto/free`、
-  `openrouter/free`、`*:free`、价格全 0）。带 TTL 缓存（10 分钟）。
-- **模型 id 映射**：Kilo 真实模型名常含 `/`（`kilo-auto/free`）。对外暴露时替换为 `-`
-  （`publicID` → `kilo-auto-free`），转发时用缓存里的别名表还原成真实 id（`resolveModel`）。
-- **模型列表来源**：首次从上游真实 `/v1/models` 拉取（经节点池请求），成功后**内存缓存**，之后直接用内存
-  缓存不再打上游。**没有本地内置表、没有兜底**：拉取失败就是空列表，绝不编造模型（失败不缓存，下次重试）。
+- **模型目录来源（内置结构化数据，不实时拉取）**：kilo 的免费模型表写死在 `internal/kilo/models.go`
+  的 `var builtinModels = []ModelInfo{...}`（真实上游 id、上下文、模态、参数等结构化字段）。运行期不请求
+  上游，`Gateway.modelList` 直接返回它；`GET /models` 只保留 `free=true` 的条目。
+- **模型 id 原样使用**：上游 id 含 `/`（如 `kilo-auto/free`、`meta/muse-ember-1.1:free`）就**原样暴露、原样转发**，
+  不替换斜杠、不加/去前缀。
+- **如何更新**：上游目录变化时，重新拉取一次上游 `/models`，把新的免费模型按同样字段补进 `models.go` 的
+  `builtinModels` 即可（见第 12 节），再 `make build`。
 - **路由判据**：合并服务端按**模型归属**路由（见第 6 节）——该 id 在 kilo 目录里→kilo，否则→opencode；不加前缀。
 
 ## 6. 多渠道合并 + 模型目录（`internal/app/multiplex.go`、`internal/catalog`）
 
-`internal/catalog` **只做形状转换，不含任何内置模型表**：
-- `catalog.TableRows(rows)`：把上游 `/v1/models` 行转成 magpie 模型表 `{ id: entry }`，跳过空 id 与重复 id。
+`internal/catalog` **只做形状转换，不含任何模型数据**（`models.go` 移到各渠道包了）：
+- `catalog.TableRows(rows)`：把 `/v1/models` 行转成 magpie 模型表 `{ id: entry }`，跳过空 id 与重复 id。
 - `catalog.EntryFromRaw(row)`：单行转 magpie 形状（context/limit/capabilities/variants 等）。
 
-模型数据**只来自上游真实 `/v1/models`，没有本地兜底**（拿不到就是空列表，绝不编造）。缓存是**每实例一份**的
-进程内存缓存（`modelCache`，按渠道），首次成功拉取后直接用内存、不再打上游；失败不缓存，下次自动重试。
+**两个渠道各自持有自己的模型表**：
+- kilo → `internal/kilo/models.go` 的 `builtinModels`，经 `kilo.Gateway.Models()` 输出。
+- opencode → `internal/opencode/models.go` 的 `builtinModels`，经 `opencode.BuiltinModelRows()` 输出
+  （opencode 的真实可用集很小，上游 `/v1/models` 实际只暴露约 10 个；api.json 里虽有很多 free 项但大多不可
+  匿名路由，所以只内置真实可用的那批）。
+
+opencode / kilo 两路的 `/v1/models` 都直接返回内置数据（opencode：`withBuiltinOpencodeModels` 包裹、调
+`opencode.BuiltinModelRows()`；kilo：`Gateway.modelList` 返回 `builtinModels`），**不再经节点池请求上游**。
+`modelCache` 仍是每实例一份的进程内存缓存。
 
 合并服务端（`mergedHandler`）：
-- `GET /v1/models`：**并发**用 `cache.rows` 取 opencode、kilo 两路真实目录（首次经 `fetchRows` 拉，各 5s
-  超时；之后走内存缓存）。两路 handler 的 `/v1/models` 都是**经节点池请求上游**得到的（opencode：opencode2api
-  用 `node.proxy.client` 拉上游 `/v1/models`，见子模块 `refresh.go`；kilo：`internal/kilo` 用池子 client 拉
-  `ai-gateway.kilo.ai/api/v1/models`）。合并时**不加任何渠道前缀**；同一个 id 若两个渠道都有，只保留一条并
-  归 opencode（避免合并列表里同一模型出现两次）。
+- `GET /v1/models`：用 `cache.rows` 取 opencode、kilo 两路**内置目录**（opencode：`internal/opencode/models.go`；
+  kilo：`internal/kilo/models.go`）。合并时**不加任何渠道前缀**；同一个 id 若两个渠道都有，只保留一条并归 opencode
+  （避免合并列表里同一模型出现两次）。
 - `POST /v1/chat/completions`：按模型归属路由（`chatChannel`）——先看是否在 opencode 目录（在 → opencode），
   否则看是否在 kilo 目录（在 → kilo），都不在 → opencode；与列表去重一致（撞 id 归 opencode）。模型 id
   **原样转发**，不改写、不加/去前缀。
@@ -103,7 +109,7 @@ thirdparty/opencode2api/      # git submodule，opencode 渠道专用
 - `/healthz` 返回 `{status, channels:[opencode,kilo]}`。
 
 单渠道实例（sidecar / magpie）：`withPluginModels` 给该实例加 `GET /magpie/models`，用 `fetchRows` 取该渠道
-真实 `/v1/models`（同样经节点池）再 `catalog.TableRows` 转 magpie 形状，**无兜底**。模型 id 不加前缀。
+内置 `/v1/models`（各渠道自己的 `models.go`）再 `catalog.TableRows` 转 magpie 形状。模型 id 原样不加前缀、不改斜杠。
 
 ## 7. 配置字段（`internal/config/config.go`）
 
@@ -160,3 +166,28 @@ cd magpie-freellm && node --test test/plugin.test.mjs
 - `https://github.com/zhuweiyou/kilo2api`（kilo 上游请求/整形/SSE 的原始实现）
 - `thirdparty/opencode2api`（opencode 网关）
 - magpie 多 provider 约定：一个包多个以 `Plugin` 结尾的具名导出 = 多个供应商。
+
+## 12. 模型目录（内置数据 / 如何更新）
+
+opencode 与 kilo 的模型目录都是**写死的结构化 Go 数据**，运行期完全不请求上游（修掉了“实时拉不到就空列表 /
+magpie 报 couldn’t get its vendor’s list”的问题）。没有 JSON、没有 fetch 程序、没有 `//go:embed`。
+
+| 文件 | 渠道 | 内置数据 | 输出 |
+| --- | --- | --- | --- |
+| `internal/kilo/models.go` | kilo | `var builtinModels = []ModelInfo{...}`（真实上游 id、ContextLength、模态、参数、`free: true`） | `kilo.Gateway.Models()` → `/v1/models` 行 |
+| `internal/opencode/models.go` | opencode | `var builtinModels = []builtinModel{...}` | `opencode.BuiltinModelRows()` → `/v1/models` 行 |
+
+**如何更新（上游目录变化时）**：
+
+1. 取数据：
+   - kilo：经节点池 `GET {upstream_kilo}/models`（匿名头 `Authorization: Bearer anonymous` + `x-kilocode-*`），
+     得到原始 JSON，挑出免费模型。
+   - opencode：真实**可用**集看上游 `/v1/models`（约 10 个）；每个模型的上下文/多模态等元数据看
+     `https://models.opencode.ai/api.json`（对应模型的 `limit.context` / `limit.input` / `limit.output` /
+     `modalities` / `reasoning` 等）。注意 api.json 里免费项很多（opencode provider 约 57 个），但多数不可
+     匿名路由，**只收上游 `/v1/models` 实际返回的那批**，否则会 410。
+2. 把新的免费模型按 `ModelInfo`（kilo）/ `builtinModel`（opencode）的字段逐个补进对应 slice；
+   id **原样保留**（含 `/`，如 `kilo-auto/free`、`meta/muse-ember-1.1:free`），不替换斜杠、不加前缀。
+3. `make build` 重新编译（数据在源码里，编译即生效）。
+
+

@@ -98,5 +98,6 @@ magpie plugin add ./magpie-freellm
 - 只暴露**免费模型**：opencode 的免费通道、kilo 的匿名免费层。
 - 服务端是**合并列表**：opencode 与 kilo 的免费模型合并在一个列表里（同名按 id 去重）；直接用列表里的模型名请求即可，网关自动路由到对应渠道。
 - magpie 插件里是**两张独立供应商卡**，模型按卡区分。
-- kilo 渠道的模型名里若有 `/`，对外会用 `-` 代替（如 `kilo-auto-free`），选择时照常用即可。
+- kilo 渠道的模型名**原样保留上游 id**（含 `/`，如 `kilo-auto/free`），选择时照常用即可。
+- 模型目录是**内置**的（不实时拉上游）；上游更新时按 `AGENTS.md` 第 12 节重新写入 `models.go` / `builtin.go` 再重编译。
 - 更详细的实现、目录结构和开发方式见 [`AGENTS.md`](AGENTS.md)。

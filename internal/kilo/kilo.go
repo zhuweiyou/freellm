@@ -8,11 +8,11 @@
 //   - anonymous free tier: Authorization: Bearer anonymous + Kilo client headers
 //   - request shaping: messages[].reasoning_content -> reasoning, stream_options
 //   - non-stream SSE aggregation and reasoning -> reasoning_content mirroring
-//   - model list filtered to the free tier, with slash-free public ids
+//   - model list filtered to the free tier, ids passed through unchanged
 //
-// Unlike the opencode channel, model ids that contain "/" (e.g. kilo-auto/free)
-// are exposed to clients with the slash replaced by "-" (kilo-auto-free) and
-// translated back to the real upstream id when the chat request is forwarded.
+// Model ids are exposed to clients exactly as the upstream returns them
+// (including ids that contain "/", e.g. kilo-auto/free); no prefix or slash
+// rewriting is applied. Chat requests are forwarded with the id unchanged.
 package kilo
 
 import (
@@ -111,8 +111,8 @@ func (g *Gateway) handleModels(w http.ResponseWriter, r *http.Request) {
 }
 
 // Models returns the free-model rows for the kilo channel as OpenAI-style model
-// objects (public slash-free ids). It is used both by the kilo handler and by
-// the merged server that concatenates channel catalogs.
+// objects with the ids exactly as the upstream returns them. It is used both by
+// the kilo handler and by the merged server that concatenates channel catalogs.
 func (g *Gateway) Models(ctx context.Context) ([]map[string]any, error) {
 	list, err := g.modelList(ctx, false)
 	if err != nil {
@@ -124,7 +124,7 @@ func (g *Gateway) Models(ctx context.Context) ([]map[string]any, error) {
 			continue
 		}
 		data = append(data, map[string]any{
-			"id":             publicID(m.ID),
+			"id":             m.ID,
 			"object":         "model",
 			"created":        m.Created,
 			"owned_by":       "kilo",
@@ -281,60 +281,36 @@ func (g *Gateway) nonStream(w http.ResponseWriter, resp *http.Response) {
 	_, _ = w.Write(out)
 }
 
-// modelList returns the cached model catalog, refreshing when stale or forced.
+// modelList returns the local built-in Kilo catalog. It never contacts the
+// upstream: the catalog is the embedded snapshot, parsed once and cached.
 func (g *Gateway) modelList(ctx context.Context, force bool) ([]ModelInfo, error) {
 	g.mu.Lock()
-	if !force && len(g.models) > 0 && time.Since(g.fetchedAt) < modelCacheTTL {
+	if len(g.models) > 0 {
 		list := g.models
 		g.mu.Unlock()
 		return list, nil
 	}
 	g.mu.Unlock()
 
-	fetched, err := g.fetchModels(ctx)
-	if err != nil {
-		g.mu.Lock()
-		stale := g.models
-		g.mu.Unlock()
-		if len(stale) > 0 {
-			return stale, nil
-		}
-		return nil, err
-	}
-
-	alias := make(map[string]string, len(fetched))
-	for _, m := range fetched {
-		alias[publicID(m.ID)] = m.ID
+	parsed := builtinModels
+	alias := make(map[string]string, len(parsed))
+	for _, m := range parsed {
+		alias[m.ID] = m.ID
 	}
 	g.mu.Lock()
-	g.models = fetched
-	g.aliasToReal = alias
-	g.fetchedAt = time.Now()
+	if len(g.models) == 0 {
+		g.models = parsed
+		g.aliasToReal = alias
+		g.fetchedAt = time.Now()
+	}
+	list := g.models
 	g.mu.Unlock()
-	return fetched, nil
+	return list, nil
 }
 
-func (g *Gateway) fetchModels(ctx context.Context) ([]ModelInfo, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, g.baseURL+modelsPath, nil)
-	if err != nil {
-		return nil, err
-	}
-	for k, v := range g.headers() {
-		req.Header.Set(k, v)
-	}
-	resp, err := g.client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes))
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
-	}
-	return parseModels(body)
-}
-
-// resolveModel maps a public (slash-free) model id back to the real upstream id.
+// resolveModel returns the upstream model id for a client request. Ids are
+// passed through unchanged: the catalog exposes the real upstream ids, so no
+// translation is performed. The alias table stays as an identity safety net.
 func (g *Gateway) resolveModel(ctx context.Context, id string) string {
 	g.mu.Lock()
 	real, ok := g.aliasToReal[id]
@@ -342,7 +318,6 @@ func (g *Gateway) resolveModel(ctx context.Context, id string) string {
 	if ok {
 		return real
 	}
-	// Already a real upstream id (contains "/") — pass through unchanged.
 	if strings.Contains(id, "/") {
 		return id
 	}
@@ -355,11 +330,6 @@ func (g *Gateway) resolveModel(ctx context.Context, id string) string {
 		}
 	}
 	return id
-}
-
-// publicID exposes a slash-free model id to clients.
-func publicID(real string) string {
-	return strings.ReplaceAll(real, "/", "-")
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {

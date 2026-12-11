@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/zhuweiyou/freellm/internal/catalog"
+	"github.com/zhuweiyou/freellm/internal/opencode"
 )
 
 // modelFetchTimeout bounds each upstream /v1/models lookup on a cache miss.
@@ -45,6 +46,20 @@ func (c *modelCache) rows(channel string, next http.Handler, internalKey string,
 		c.mu.Unlock()
 	}
 	return fetched
+}
+
+// withBuiltinOpencodeModels serves the opencode channel's /v1/models from the
+// opencode package's built-in model table (opencode.BuiltinModelRows) instead of
+// asking the upstream. All other paths are forwarded to the opencode gateway
+// unchanged.
+func withBuiltinOpencodeModels(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/models" || r.URL.Path == "/models" {
+			writeJSON(w, map[string]any{"object": "list", "data": opencode.BuiltinModelRows()})
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // withPluginModels adds GET /magpie/models to a channel handler. It returns the

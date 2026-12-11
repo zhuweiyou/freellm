@@ -29,7 +29,7 @@ magpie plugin add ./magpie-freellm
 - 不限并发、不限用量
 - 账号卡片显示节点总数、健康节点数、冷却和未知节点数；探测中也会显示当前健康数，并带“正在探测”标记
 - 模型的上下文大小、文本/图片等输入能力、思考强度都从该订阅实例的 `/v1/models` 读取
-- `freellm-kilo` 的模型 id 会以 `-` 代替命名里的 `/`（如 `kilo-auto-free`），magpie 侧照常选择即可
+- `freellm-kilo` 的模型 id **原样保留上游命名**（含 `/`，如 `kilo-auto/free`），magpie 侧照常选择即可
 
 ## 说明
 

@@ -1,12 +1,15 @@
 // Package catalog shapes model listings.
 //
-// It does NOT hold any built-in model list: the model catalog is the real
-// upstream /v1/models (fetched through the proxy nodes by each channel). This
-// package only converts those upstream (OpenAI-shaped) rows into the magpie
-// model shape the plugin needs, so the plugin stays a thin fetch.
+// Model data lives in models.go as structured Go values (builtinOpencodeModels),
+// captured once from the opencode catalog. Nothing is fetched from the upstream
+// when listing models; update models.go and rebuild when the catalog changes.
+// This package converts those OpenAI-shaped rows into the magpie model shape the
+// plugin needs, so the plugin stays a thin fetch.
 package catalog
 
-import "strings"
+import (
+	"strings"
+)
 
 // TableRows converts OpenAI /v1/models data rows into the magpie model table,
 // skipping empty and duplicate ids.

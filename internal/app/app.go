@@ -93,7 +93,7 @@ func RunConfig(ctx context.Context, cfg appconfig.Config) error {
 			return fmt.Errorf("gateway initialization: %w", err)
 		}
 		gw.Start(ctx)
-		opencodeHandler = gw.Handler()
+		opencodeHandler = withBuiltinOpencodeModels(gw.Handler())
 	}
 	if wantKilo {
 		kiloGateway = kilo.New(
