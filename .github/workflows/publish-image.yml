@@ -194,7 +194,7 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=${{ matrix.arch }}
 
-      - name: Smoke test image (/ocproxy/health)
+      - name: Smoke test image (/freellm/health)
         run: |
           IMG="${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}"
           if [ "${{ github.event_name }}" = "pull_request" ]; then
@@ -215,8 +215,8 @@ jobs:
             fi
           fi
           echo "Smoke image: $IMAGE"
-          # ocproxy 启动必须有 config.json；用仓库里最小的本地订阅做冒烟配置。
-          cat > /tmp/ocproxy-smoke.json <<'EOF'
+          # freellm 启动必须有 config.json；用仓库里最小的本地订阅做冒烟配置。
+          cat > /tmp/freellm-smoke.json <<'EOF'
           {
             "listen": "0.0.0.0:8090",
             "server_keys": ["sk-smoke"],
@@ -232,17 +232,17 @@ jobs:
           EOF
           docker run -d --name "smoke-${{ matrix.arch }}" \
             -p 18090:8090 \
-            -v /tmp/ocproxy-smoke.json:/app/config.json:ro \
+            -v /tmp/freellm-smoke.json:/app/config.json:ro \
             -v "$PWD/testdata:/app/testdata:ro" \
             "$IMAGE"
           ok=0
           for i in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:18090/ocproxy/health > /tmp/hz 2>/dev/null; then ok=1; break; fi
+            if curl -fsS http://127.0.0.1:18090/freellm/health > /tmp/hz 2>/dev/null; then ok=1; break; fi
             sleep 1
           done
           docker logs "smoke-${{ matrix.arch }}" || true
           docker rm -f "smoke-${{ matrix.arch }}" || true
-          if [ "$ok" != "1" ]; then echo "::error::/ocproxy/health smoke failed"; exit 1; fi
+          if [ "$ok" != "1" ]; then echo "::error::/freellm/health smoke failed"; exit 1; fi
           echo "health OK: $(cat /tmp/hz)"
 
       - name: Export digest

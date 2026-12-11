@@ -4,7 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 
-	"github.com/zhuweiyou/ocproxy/internal/model"
+	"github.com/zhuweiyou/freellm/internal/model"
 )
 
 var _ model.Dialer = (*Entry)(nil)

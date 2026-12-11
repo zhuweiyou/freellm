@@ -1,14 +1,14 @@
-// Command magpie-ocproxy-sidecar is the Go backend for the magpie-ocproxy
+// Command magpie-freellm-sidecar is the Go backend for the magpie-freellm
 // provider plugin.
 //
 // One sidecar process hosts many subscriptions. Each subscription gets an
-// independent ocproxy gateway instance (its own node pool, fill-first routing,
+// independent freellm gateway instance (its own node pool, fill-first routing,
 // health checks and refresh loop) inside this process; the Node plugin only
 // asks the sidecar's loopback control API to ensure/remove a subscription and
 // forwards magpie requests to the returned gateway port.
 //
 // All real proxy behavior is reused from internal/app and internal/proxypool,
-// exactly as cmd/ocproxy uses it.
+// exactly as cmd/freellm uses it.
 package main
 
 import (
@@ -29,13 +29,14 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/zhuweiyou/ocproxy/internal/app"
-	appconfig "github.com/zhuweiyou/ocproxy/internal/config"
-	"github.com/zhuweiyou/ocproxy/internal/model"
+	"github.com/zhuweiyou/freellm/internal/app"
+	appconfig "github.com/zhuweiyou/freellm/internal/config"
+	"github.com/zhuweiyou/freellm/internal/model"
 )
 
 type instanceResponse struct {
 	ID           string `json:"id"`
+	Channel      string `json:"channel"`
 	Subscription string `json:"subscription"`
 	Strategy     string `json:"strategy"`
 	Port         int    `json:"port"`
@@ -45,6 +46,7 @@ type instanceResponse struct {
 
 type instance struct {
 	id           string
+	channel      string
 	subscription string
 	strategy     string
 	port         int
@@ -111,6 +113,7 @@ func (s *controlServer) list(w http.ResponseWriter, _ *http.Request) {
 
 func (s *controlServer) create(w http.ResponseWriter, r *http.Request) {
 	var req struct {
+		Channel      string `json:"channel"`
 		Subscription string `json:"subscription"`
 		Strategy     string `json:"strategy"`
 	}
@@ -124,7 +127,7 @@ func (s *controlServer) create(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "subscription is required"})
 		return
 	}
-	inst, err := s.ensure(subscription, strategyValue(req.Strategy))
+	inst, err := s.ensure(channelValue(req.Channel), subscription, strategyValue(req.Strategy))
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
@@ -141,7 +144,7 @@ func (s *controlServer) remove(w http.ResponseWriter, r *http.Request) {
 	inst := s.byID[id]
 	if inst != nil {
 		delete(s.byID, id)
-		delete(s.bySub, inst.subscription)
+		delete(s.bySub, instanceKey(inst.channel, inst.subscription))
 	}
 	s.mu.Unlock()
 	if inst == nil {
@@ -152,18 +155,19 @@ func (s *controlServer) remove(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"status": "removed"})
 }
 
-func (s *controlServer) ensure(subscription, strategy string) (*instance, error) {
+func (s *controlServer) ensure(channel, subscription, strategy string) (*instance, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if existing := s.bySub[subscription]; existing != nil {
+	subKey := instanceKey(channel, subscription)
+	if existing := s.bySub[subKey]; existing != nil {
 		if existing.strategy == strategy && s.healthy(existing) {
 			return existing, nil
 		}
 		// A changed strategy needs a new pool: the old gateway would keep its
 		// selection behavior.
 		existing.cancel()
-		delete(s.bySub, subscription)
+		delete(s.bySub, subKey)
 		delete(s.byID, existing.id)
 	}
 
@@ -177,6 +181,7 @@ func (s *controlServer) ensure(subscription, strategy string) (*instance, error)
 	}
 	cfg := appconfig.Default()
 	cfg.Listen = fmt.Sprintf("127.0.0.1:%d", port)
+	cfg.Channels = []string{channel}
 	cfg.ServerKeys = []string{key}
 	cfg.Subscriptions = []string{subscription}
 	cfg.Strategy = strategy
@@ -189,6 +194,7 @@ func (s *controlServer) ensure(subscription, strategy string) (*instance, error)
 	ctx, cancel := context.WithCancel(s.ctx)
 	inst := &instance{
 		id:           randomID(),
+		channel:      channel,
 		subscription: subscription,
 		strategy:     strategy,
 		port:         port,
@@ -215,14 +221,14 @@ func (s *controlServer) ensure(subscription, strategy string) (*instance, error)
 		cancel()
 		return nil, err
 	}
-	s.bySub[subscription] = inst
+	s.bySub[subKey] = inst
 	s.byID[inst.id] = inst
 	return inst, nil
 }
 
 func (s *controlServer) healthy(inst *instance) bool {
 	client := &http.Client{Timeout: 800 * time.Millisecond}
-	resp, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/ocproxy/health", inst.port))
+	resp, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/freellm/health", inst.port))
 	if err != nil {
 		return false
 	}
@@ -258,12 +264,23 @@ func (i *instance) public() instanceResponse {
 	}
 	return instanceResponse{
 		ID:           i.id,
+		Channel:      i.channel,
 		Subscription: i.subscription,
 		Strategy:     i.strategy,
 		Port:         i.port,
 		Key:          i.key,
 		Status:       status,
 	}
+}
+
+func channelValue(value string) string {
+	return appconfig.ParseChannel(value)
+}
+
+// instanceKey scopes a subscription instance by channel so the same subscription
+// URL can back both the opencode and kilo channels independently.
+func instanceKey(channel, subscription string) string {
+	return channel + "\x00" + subscription
 }
 
 func strategyValue(value string) string {
@@ -284,7 +301,7 @@ func waitReady(port int, errCh <-chan error, timeout time.Duration) error {
 			return fmt.Errorf("gateway startup: %w", err)
 		default:
 		}
-		resp, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/ocproxy/health", port))
+		resp, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/freellm/health", port))
 		if err == nil && resp.StatusCode == http.StatusOK {
 			resp.Body.Close()
 			return nil
@@ -334,7 +351,7 @@ func main() {
 	flag.Parse()
 
 	if *key == "" {
-		log.Fatal("magpie-ocproxy-sidecar: -key is required")
+		log.Fatal("magpie-freellm-sidecar: -key is required")
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -350,7 +367,7 @@ func main() {
 
 	errCh := make(chan error, 1)
 	go func() {
-		log.Printf("magpie-ocproxy-sidecar control listening on %s", *listen)
+		log.Printf("magpie-freellm-sidecar control listening on %s", *listen)
 		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
@@ -359,7 +376,7 @@ func main() {
 	select {
 	case <-ctx.Done():
 	case err := <-errCh:
-		log.Printf("magpie-ocproxy-sidecar: %v", err)
+		log.Printf("magpie-freellm-sidecar: %v", err)
 	}
 	control.shutdown()
 }

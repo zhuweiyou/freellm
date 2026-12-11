@@ -1,112 +1,102 @@
-# ocproxy
+# freellm
 
-`ocproxy` 是一个独立的 OpenCode 兼容网关：它把多个 Clash 订阅里的节点合并成一个节点池，做健康检查和 `fill-first` / `round-robin` 选路，然后把 OpenAI / Anthropic 请求交给 `opencode2api` 的网关实现处理。
+把 **Clash 订阅**变成一个 OpenAI / Anthropic 兼容的免费模型 API。一个进程同时提供两个渠道：
 
-## 架构
+- **opencode**（opencode.ai 免费通道）
+- **kilo**（Kilo AI Gateway 匿名免费通道）
 
-```text
-客户端（OpenAI / Anthropic 协议）
-        │
-        ▼
-ocproxy :8090
-  ├─ 多订阅加载（Clash YAML / 纯文本 / base64 / sing-box）
-  ├─ mihomo 节点拨号（ss / vmess / vless / trojan / hysteria2 / http / socks5）
-  ├─ 健康检查 + 定时刷新
-  ├─ 节点策略：fill-first（默认）/ round-robin
-  └─ opencode2api 网关（协议转换、请求整形、SSE）
-        │
-        ▼
-  选中的订阅节点 → opencode.ai
-```
+两个渠道的模型合并在一起，用同一个端口、同一个 Key 提供；请求按模型名自动路由到对应渠道。
 
-`opencode2api` 通过 `thirdparty/opencode2api` 引入。`ocproxy` 是主仓库，`opencode2api` 是依赖；上游更新只发生在依赖仓库，不影响本仓库的 CI / README。
+有两种用法：**服务端部署**（本地或 Docker），或 **magpie 插件**。
 
-## 配置
+---
+
+## 一、服务端部署（本地 / Docker）
+
+适合：自己起一个 API 网关给各类客户端（OpenAI SDK、Cherry Studio、NextChat、OpenCode 等）用。
+
+### 1. 准备配置
 
 ```bash
 cp config.example.json config.json
 ```
 
+编辑 `config.json`：
+
 ```json
 {
   "listen": "127.0.0.1:8090",
-  "server_keys": ["change-this-ocproxy-key"],
-  "subscriptions": [
-    "https://example.com/subscription-a.yaml",
-    "https://example.com/subscription-b.yaml"
-  ],
+  "server_keys": ["换成你自己的key"],
+  "subscriptions": ["你的 Clash 订阅地址或本地 yml 路径"],
   "strategy": "fill-first",
   "retry": 3,
   "health_interval_sec": 600,
   "refresh_interval_sec": 1800,
   "connect_timeout_ms": 60000,
-  "upstream_anonymous": "https://opencode.ai/inference",
   "log_level": "info"
 }
 ```
 
-- `subscriptions`：多个订阅地址，支持 `https://`、`http://`、`file://` 以及相对/绝对本地路径
-- `strategy`：`fill-first`（默认，固定一个健康节点直到失败）或 `round-robin`（每次请求换节点）
-- `retry`：单次请求最多尝试的节点数
-- `health_interval_sec`：健康检查间隔，0 关闭
-- `refresh_interval_sec`：订阅刷新间隔，0 关闭
+- `server_keys`：客户端访问用的 Key（可多个）
+- `subscriptions`：Clash 订阅地址，支持 `https://`、`http://`、`file://` 或本地路径，可填多个
+- `strategy`：`fill-first`（默认，固定节点直到失败）或 `round-robin`（每次换节点）
 
-## 运行
+### 2. 本地运行
+
+需要 Go 1.27+：
 
 ```bash
 make build
-./bin/ocproxy -config config.json
+./bin/freellm -config config.json
 ```
 
-API：
-
-- `GET /healthz`
-- `GET /v1/models`
-- `POST /v1/chat/completions`
-- `POST /v1/responses`
-- `POST /v1/messages`
-- `GET /ocproxy/health`：节点池状态
-
-客户端 Base URL 填 `http://127.0.0.1:8090/v1`，Key 用 `server_keys` 里的值。`/healthz` 和 `/ocproxy/health` 公开，其余 `/v1/*` 请求先经过 chi 鉴权中间件。
-
-## 开发
+### 3. Docker 运行
 
 ```bash
-make test
-make vet
-make build
+docker build -t freellm .
+docker run -d --name freellm -p 8090:8090 \
+  -v "$PWD/config.json:/app/config.json:ro" freellm
 ```
 
-依赖初始化：
+### 4. 客户端接入
+
+- **Base URL**：`http://127.0.0.1:8090/v1`
+- **API Key**：`server_keys` 里的值
+- **模型**：请求 `GET /v1/models` 获取。opencode 与 kilo 两个渠道的免费模型合并在这一份列表里（同名按 id 去重，不加前缀）；直接用列表里的模型名请求即可，网关会自动路由到对应渠道。
+
+健康检查：`GET /healthz`、`GET /freellm/health`（节点池状态）。
+
+---
+
+## 二、magpie 插件
+
+适合：用 [magpie](https://usemagpie.ai) 统一管理账号、路由和故障切换。
+
+### 1. 安装
 
 ```bash
-git submodule update --init --recursive
+go install ./cmd/magpie-freellm-sidecar
+magpie plugin add ./magpie-freellm
 ```
 
-## 依赖更新
+### 2. 添加账号
 
-`thirdparty/opencode2api` 是 git submodule，指向 `zhuweiyou/opencode2api` 的 `ocproxy-dep` 分支。上游更新流程：
+装好后 magpie 供应商列表里会出现两张卡：**FreeLLM OpenCode** 和 **FreeLLM Kilo**。
 
-```bash
-cd thirdparty/opencode2api
-git remote add upstream git@github.com:jasonxu114514/opencode2api.git  # 首次执行
-git fetch upstream
-git merge upstream/main
-git push origin ocproxy-dep
-```
+- 在哪张卡下添加账号，就用哪个渠道
+- 账号凭据填 **Clash 订阅地址**（支持 `http(s)://` 或本地 yml 路径）
+- 下一步选网关策略：填充优先（默认）或轮询
+- 每个订阅 = 一个独立账号，账号之间由 magpie 负责路由和切换
+- 同一个订阅可以同时加到两个渠道，互不影响
 
-然后在本仓库提交新的 submodule 指针。`ocproxy` 本身不 merge 上游。
+两个渠道的模型在 magpie 里合并展示，选择模型时无需关心它来自哪个渠道。
 
-## magpie 插件
+---
 
-`magpie-ocproxy/` 是 magpie 的供应商插件：一个 Clash 订阅地址就是一个 magpie 账号。
+## 说明
 
-安装：
-
-```bash
-go install ./cmd/magpie-ocproxy-sidecar
-magpie plugin add ./magpie-ocproxy
-magpie plugin login ocproxy
-```
-
-详见 [`magpie-ocproxy/README.md`](magpie-ocproxy/README.md)。
+- 只暴露**免费模型**：opencode 的免费通道、kilo 的匿名免费层。
+- 服务端是**合并列表**：opencode 与 kilo 的免费模型合并在一个列表里（同名按 id 去重）；直接用列表里的模型名请求即可，网关自动路由到对应渠道。
+- magpie 插件里是**两张独立供应商卡**，模型按卡区分。
+- kilo 渠道的模型名里若有 `/`，对外会用 `-` 代替（如 `kilo-auto-free`），选择时照常用即可。
+- 更详细的实现、目录结构和开发方式见 [`AGENTS.md`](AGENTS.md)。

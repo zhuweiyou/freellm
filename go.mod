@@ -1,4 +1,4 @@
-module github.com/zhuweiyou/ocproxy
+module github.com/zhuweiyou/freellm
 
 go 1.27
 

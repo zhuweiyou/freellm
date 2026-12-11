@@ -1,0 +1,237 @@
+// magpie provider plugin for freellm.
+//
+// ONE package, TWO providers (channels), matching magpie's multi-provider model:
+// magpie treats every named `*Plugin` export as its own provider, so the two
+// channels appear side-by-side in the provider list and their model catalogs
+// merge naturally at magpie's routing layer — no "pick a channel" prompt needed.
+//
+//   - FreellmOpencodePlugin → provider id "freellm-opencode"
+//       proxies opencode.ai through the opencode2api gateway
+//   - FreellmKiloPlugin     → provider id "freellm-kilo"
+//       proxies the Kilo AI Gateway (anonymous free tier), see zhuweiyou/kilo2api
+//
+// Both providers take a Clash subscription as the account credential (a
+// subscription = one account), and both are backed by the same
+// magpie-freellm-sidecar Go binary: one control process hosts an independent
+// freellm gateway instance per (channel, subscription).
+
+import * as models from "./models.mjs"
+import { SidecarManager, accountName, normalizeSubscription, normalizeStrategy } from "./sidecar.mjs"
+
+const OPENCODE_ICON =
+  "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI2NCIgaGVpZ2h0PSI2NCI+PHJlY3Qgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiByeD0iMTIiIGZpbGw9IiMwZjE3MmEiLz48dGV4dCB4PSIzMiIgeT0iNDMiIGZvbnQtZmFtaWx5PSJBcmlhbCxIZWx2ZXRpY2Esc2Fucy1zZXJpZiIgZm9udC1zaXplPSIzMiIgZm9udC13ZWlnaHQ9IjcwMCIgZmlsbD0iIzIyZDNlZSIgdGV4dC1hbmNob3I9Im1pZGRsZSI+TzwvdGV4dD48L3N2Zz4="
+const KILO_ICON =
+  "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI2NCIgaGVpZ2h0PSI2NCI+PHJlY3Qgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiByeD0iMTIiIGZpbGw9IiMxYzE5MTciLz48dGV4dCB4PSIzMiIgeT0iNDMiIGZvbnQtZmFtaWx5PSJBcmlhbCxIZWx2ZXRpY2Esc2Fucy1zZXJpZiIgZm9udC1zaXplPSIzMiIgZm9udC13ZWlnaHQ9IjcwMCIgZmlsbD0iI2Y1OWUwYiIgdGV4dC1hbmNob3I9Im1pZGRsZSI+SzwvdGV4dD48L3N2Zz4="
+
+// One channel table. `sidecar` is the channel value sent to the Go sidecar;
+// `models` is the offline fallback catalog shown before a subscription loads.
+const CHANNELS = {
+  opencode: {
+    id: "freellm-opencode",
+    name: "FreeLLM OpenCode",
+    sidecar: "opencode",
+    icon: OPENCODE_ICON,
+  },
+  kilo: {
+    id: "freellm-kilo",
+    name: "FreeLLM Kilo",
+    sidecar: "kilo",
+    icon: KILO_ICON,
+  },
+}
+
+// A single SidecarManager per directory is shared by both providers, so the Go
+// control process (and its instances) is not duplicated across channels.
+const managers = new Map()
+function managerFor(directory, log) {
+  const key = String(directory ?? "")
+  let manager = managers.get(key)
+  if (!manager) {
+    manager = new SidecarManager({ directory, log })
+    managers.set(key, manager)
+  }
+  return manager
+}
+
+function subscriptionOf(auth) {
+  if (!auth || typeof auth !== "object") return ""
+  return String(auth.key || auth.metadata?.subscription || "").trim()
+}
+
+function strategyOf(auth) {
+  return normalizeStrategy(auth?.metadata?.strategy)
+}
+
+function makePlugin(CHANNEL) {
+  return async function freellmPlugin({ client: magpie, directory } = {}) {
+    const log = (message, level = "info") => {
+      try {
+        magpie?.app?.log?.({ body: { service: CHANNEL.id, level, message } })
+      } catch {}
+    }
+    const sidecars = managerFor(directory, log)
+    sidecars.watchProvider(CHANNEL.id)
+
+    const fallback = (provider) => {
+      const fell = { ...provider.models }
+      fell[Symbol.for("magpie.fellBack")] = true
+      return fell
+    }
+
+    return {
+      config: async (cfg) => {
+        cfg.provider ??= {}
+        const provider = (cfg.provider[CHANNEL.id] ??= {})
+        provider.name ??= CHANNEL.name
+        provider.npm ??= "@ai-sdk/openai-compatible"
+        // Models are owned by Go; the plugin fetches them per account. Before an
+        // account is signed in the card shows an empty list (honest: we don't
+        // know the catalog until the subscription loads).
+        provider.models ??= {}
+      },
+
+      provider: {
+        id: CHANNEL.id,
+        async models(provider, { auth } = {}) {
+          const subscription = subscriptionOf(auth)
+          if (!subscription) return provider.models
+          try {
+            const instance = await sidecars.ensure(CHANNEL.sidecar, subscription, strategyOf(auth))
+            const table = await models.read(instance)
+            if (!table) return fallback(provider)
+            return table
+          } catch {
+            return fallback(provider)
+          }
+        },
+      },
+
+      auth: {
+        provider: CHANNEL.id,
+        icon: CHANNEL.icon,
+        methods: [
+          {
+            type: "api",
+            label: "订阅地址",
+            // keyless: magpie must not ask a second API-key field; the one
+            // prompt below is the credential for this account.
+            keyless: true,
+            prompts: [
+              {
+                type: "text",
+                key: "subscription",
+                message: "Clash 订阅地址或本地 yml 路径",
+                placeholder: "支持 http(s):// 或本地 yml 路径",
+                validate: (value) => (String(value ?? "").trim() ? undefined : "请输入订阅地址或本地 yml 路径"),
+              },
+              {
+                type: "select",
+                key: "strategy",
+                message: "网关策略",
+                options: [
+                  { label: "填充优先（fill-first，默认）", value: "fill-first" },
+                  { label: "轮询（round-robin）", value: "round-robin" },
+                ],
+              },
+            ],
+            async authorize(inputs) {
+              const subscription = normalizeSubscription(inputs?.subscription)
+              if (!subscription) {
+                return { type: "failed", error: "请输入有效的订阅地址" }
+              }
+              const strategy = normalizeStrategy(inputs?.strategy)
+              return {
+                type: "success",
+                key: subscription,
+                accountId: accountName(subscription),
+                // magpie keeps metadata.email for API-key accounts; accountId
+                // itself is not persisted for this sign-in type.
+                metadata: { subscription, strategy, email: accountName(subscription) },
+              }
+            },
+          },
+        ],
+
+        // API-key accounts never expire.
+        async refresh() {
+          return {}
+        },
+
+        // loader runs once per account. The sidecar starts lazily here (and in
+        // provider.models/usage), so adding an account does not wait for the
+        // subscription until the account is actually used.
+        async loader(getAuth) {
+          const auth = await getAuth()
+          const subscription = subscriptionOf(auth)
+          if (!subscription) return {}
+          const strategy = strategyOf(auth)
+
+          const instance = await sidecars.ensure(CHANNEL.sidecar, subscription, strategy)
+          return {
+            baseURL: `http://127.0.0.1:${instance.port}/v1`,
+            apiKey: instance.key,
+            async fetch(input, init = {}) {
+              // Re-resolve per request: if a sidecar died and was restarted, the
+              // loader's old port would be stale.
+              const fresh = await sidecars.ensure(CHANNEL.sidecar, subscription, strategy)
+              const given = new URL(input instanceof Request ? input.url : String(input))
+              const target = new URL(given.pathname + given.search, `http://127.0.0.1:${fresh.port}`)
+              const headers = new Headers(init.headers ?? (input instanceof Request ? input.headers : undefined))
+              headers.set("authorization", `Bearer ${fresh.key}`)
+              headers.delete("x-api-key")
+              return fetch(target, { ...init, headers })
+            },
+          }
+        },
+
+        // No quota: report the subscription's node pool instead of invented
+        // usage windows. `aside` keeps magpie's routing from treating this as a
+        // spend window; the account card still shows the numbers.
+        async usage(getAuth) {
+          const auth = await getAuth()
+          const subscription = subscriptionOf(auth)
+          if (!subscription) return { windows: [] }
+          try {
+            const health = await sidecars.health(CHANNEL.sidecar, subscription, strategyOf(auth))
+            const nodes = health?.nodes ?? {}
+            const total = Number(nodes.total ?? 0)
+            const healthy = Number(nodes.healthy ?? 0)
+            const cooling = Number(nodes.cooling ?? 0)
+            const unknown = Number(nodes.unknown ?? 0)
+            const probing = total > 0 && unknown > 0
+            const out = {
+              plan: `${CHANNEL.name} · ${health?.strategy ?? "fill-first"} · ${total} 节点`,
+              user: accountName(subscription),
+              windows: [
+                {
+                  name: "节点",
+                  display:
+                    total === 0
+                      ? "订阅加载中…"
+                      : `${probing ? "正在探测 · " : ""}健康 ${healthy} / ${total} 个节点 · 冷却 ${cooling} · 未知 ${unknown}`,
+                  aside: true,
+                },
+              ],
+            }
+            if (!total) out.error = "订阅加载中或没有可用节点"
+            return out
+          } catch (error) {
+            return {
+              plan: CHANNEL.name,
+              user: accountName(subscription),
+              error: String(error?.message ?? error),
+              windows: [],
+            }
+          }
+        },
+      },
+    }
+  }
+}
+
+// One named export per channel — magpie registers each as its own provider.
+export const FreellmOpencodePlugin = makePlugin(CHANNELS.opencode)
+export const FreellmKiloPlugin = makePlugin(CHANNELS.kilo)
+
+// Test hooks. Not a function, so magpie does not treat it as a plugin.
+export const _internal = { CHANNELS, subscriptionOf, strategyOf, accountName, normalizeSubscription }

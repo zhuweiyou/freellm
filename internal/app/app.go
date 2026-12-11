@@ -13,10 +13,11 @@ import (
 	"sync"
 	"time"
 
-	appconfig "github.com/zhuweiyou/ocproxy/internal/config"
-	"github.com/zhuweiyou/ocproxy/internal/model"
-	"github.com/zhuweiyou/ocproxy/internal/proxypool"
-	"github.com/zhuweiyou/ocproxy/internal/upstream"
+	appconfig "github.com/zhuweiyou/freellm/internal/config"
+	"github.com/zhuweiyou/freellm/internal/kilo"
+	"github.com/zhuweiyou/freellm/internal/model"
+	"github.com/zhuweiyou/freellm/internal/opencode"
+	"github.com/zhuweiyou/freellm/internal/proxypool"
 	api "opencode2api/pkg/ocproxy"
 )
 
@@ -35,7 +36,7 @@ func Run(ctx context.Context, configPath string) error {
 }
 
 // RunConfig runs the same gateway from an already loaded and normalized
-// configuration. cmd/magpie-ocproxy-sidecar uses it directly so the sidecar
+// configuration. cmd/magpie-freellm-sidecar uses it directly so the sidecar
 // and the normal binary share every piece of startup behavior.
 func RunConfig(ctx context.Context, cfg appconfig.Config) error {
 	logger := newLogger(cfg.LogLevel)
@@ -58,37 +59,80 @@ func RunConfig(ctx context.Context, cfg appconfig.Config) error {
 	if err != nil {
 		return fmt.Errorf("generate internal key: %w", err)
 	}
-	// opencode2api installs its custom proxy transport factory process-wide,
-	// but gateway.New consumes it while the gateway is being built. Serialize
-	// setter + construction so several sidecar-hosted gateways can coexist in
-	// one process with their own node pools.
-	gatewayBuildMu.Lock()
-	api.SetProxyTransportFactory(func(name string, responseHeaderTimeout time.Duration) (*http.Client, *http.Client, error) {
-		regular, bun := upstream.NewClients(pool, time.Duration(cfg.ConnectTimeoutMS)*time.Millisecond)
-		return regular, bun, nil
-	})
-	gw, err := api.New(api.Config{
-		Listen:            cfg.Listen,
-		ServerKeys:        []string{internalKey},
-		UpstreamAnonymous: cfg.UpstreamAnonymous,
-		Retry:             cfg.Retry,
-		LogLevel:          cfg.LogLevel,
-	}, logger)
-	gatewayBuildMu.Unlock()
-	if err != nil {
-		return fmt.Errorf("gateway initialization: %w", err)
+
+	// A normal server mounts every channel at once (opencode + kilo) on one port
+	// and merges their model catalogs; the sidecar can restrict an instance to a
+	// single channel via the internal cfg.Channels.
+	channels := cfg.Channels
+	if len(channels) == 0 {
+		channels = appconfig.AllChannels
 	}
-	gw.Start(ctx)
+	wantOpencode, wantKilo := channelSet(channels)
+
+	var opencodeHandler http.Handler
+	var kiloGateway *kilo.Gateway
+	if wantOpencode {
+		// opencode2api installs its custom proxy transport factory process-wide,
+		// but gateway.New consumes it while the gateway is being built. Serialize
+		// setter + construction so several sidecar-hosted gateways can coexist in
+		// one process with their own node pools.
+		gatewayBuildMu.Lock()
+		api.SetProxyTransportFactory(func(name string, responseHeaderTimeout time.Duration) (*http.Client, *http.Client, error) {
+			regular, bun := opencode.NewClients(pool, time.Duration(cfg.ConnectTimeoutMS)*time.Millisecond)
+			return regular, bun, nil
+		})
+		gw, err := api.New(api.Config{
+			Listen:            cfg.Listen,
+			ServerKeys:        []string{internalKey},
+			UpstreamAnonymous: cfg.UpstreamAnonymous,
+			Retry:             cfg.Retry,
+			LogLevel:          cfg.LogLevel,
+		}, logger)
+		gatewayBuildMu.Unlock()
+		if err != nil {
+			return fmt.Errorf("gateway initialization: %w", err)
+		}
+		gw.Start(ctx)
+		opencodeHandler = gw.Handler()
+	}
+	if wantKilo {
+		kiloGateway = kilo.New(
+			cfg.UpstreamKilo,
+			pool,
+			time.Duration(cfg.ConnectTimeoutMS)*time.Millisecond,
+			logger,
+		)
+	}
+
+	// Per-instance in-memory model cache (never shared across sidecar instances).
+	modelCache := newModelCache()
+
+	var upstreamHandler http.Handler
+	pluginChannel := ""
+	switch {
+	case wantOpencode && wantKilo:
+		upstreamHandler = newMergedHandler(opencodeHandler, kiloGateway, internalKey, modelCache)
+	case wantKilo:
+		upstreamHandler = kiloGateway
+		pluginChannel = appconfig.ChannelKilo
+	default:
+		upstreamHandler = opencodeHandler
+		pluginChannel = appconfig.ChannelOpencode
+	}
+
+	// /magpie/models serves the magpie-shaped model table from Go so the plugin
+	// stays a thin fetch. Only meaningful for single-channel (sidecar) instances.
+	upstreamHandler = withPluginModels(upstreamHandler, pluginChannel, internalKey, modelCache)
 
 	server := &http.Server{
 		Addr:              cfg.Listen,
-		Handler:           newHandler(gw.Handler(), pool, len(cfg.Subscriptions), cfg.ServerKeys, internalKey),
+		Handler:           newHandler(upstreamHandler, pool, len(cfg.Subscriptions), cfg.ServerKeys, internalKey),
 		ReadHeaderTimeout: 15 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}
 	errCh := make(chan error, 1)
 	go func() {
-		logger.Info("ocproxy listening", "address", cfg.Listen, "strategy", pool.Strategy())
+		logger.Info("freellm listening", "address", cfg.Listen, "channels", channels, "strategy", pool.Strategy())
 		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
@@ -103,6 +147,18 @@ func RunConfig(ctx context.Context, cfg appconfig.Config) error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	return server.Shutdown(shutdownCtx)
+}
+
+func channelSet(channels []string) (opencodeOn, kiloOn bool) {
+	for _, channel := range channels {
+		switch channel {
+		case appconfig.ChannelKilo:
+			kiloOn = true
+		case appconfig.ChannelOpencode:
+			opencodeOn = true
+		}
+	}
+	return
 }
 
 func newLogger(level string) *slog.Logger {

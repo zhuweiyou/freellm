@@ -5,7 +5,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/zhuweiyou/ocproxy/internal/model"
+	"github.com/zhuweiyou/freellm/internal/model"
 )
 
 type nodeProbeResult struct {

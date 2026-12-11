@@ -1,4 +1,4 @@
-// Package config loads the ocproxy configuration.
+// Package config loads the freellm configuration.
 package config
 
 import (
@@ -9,10 +9,32 @@ import (
 	"os"
 	"strings"
 
-	"github.com/zhuweiyou/ocproxy/internal/model"
+	"github.com/zhuweiyou/freellm/internal/model"
 )
 
-// Config is the on-disk ocproxy configuration.
+// Supported channels (upstream APIs a subscription can be proxied to).
+const (
+	// ChannelOpencode proxies the opencode.ai gateway through opencode2api.
+	ChannelOpencode = "opencode"
+	// ChannelKilo proxies the Kilo AI Gateway (OpenAI-compatible, anonymous tier).
+	ChannelKilo = "kilo"
+
+	// DefaultKiloBaseURL is the OpenAI-compatible entry of the Kilo AI Gateway.
+	DefaultKiloBaseURL = "https://ai-gateway.kilo.ai/api/v1"
+	// DefaultOpencodeBaseURL is the anonymous upstream of opencode.ai.
+	DefaultOpencodeBaseURL = "https://opencode.ai/inference"
+)
+
+// AllChannels is the full set of channels the gateway serves by default.
+var AllChannels = []string{ChannelOpencode, ChannelKilo}
+
+// Config is the on-disk freellm configuration.
+//
+// There is intentionally no "channel" switch: a freellm server serves every
+// channel at once (opencode + kilo) on the same port, merging their model
+// catalogs and routing each request by model. The `Channels` field is internal
+// (json:"-") and only used by the magpie sidecar to host a single-channel
+// instance per provider; it is never read from the config file.
 type Config struct {
 	Listen             string   `json:"listen"`
 	ServerKeys         []string `json:"server_keys"`
@@ -22,8 +44,14 @@ type Config struct {
 	HealthIntervalSec  int      `json:"health_interval_sec"`
 	RefreshIntervalSec int      `json:"refresh_interval_sec"`
 	ConnectTimeoutMS   int      `json:"connect_timeout_ms"`
-	UpstreamAnonymous  string   `json:"upstream_anonymous"`
+	UpstreamAnonymous  string   `json:"upstream_anonymous,omitempty"`
+	UpstreamKilo       string   `json:"upstream_kilo,omitempty"`
 	LogLevel           string   `json:"log_level"`
+
+	// Channels restricts which channels a gateway instance mounts. Empty means
+	// "all channels". Not serialized; set by the sidecar for per-provider
+	// instances.
+	Channels []string `json:"-"`
 }
 
 // Default returns a configuration with the documented defaults.
@@ -35,9 +63,18 @@ func Default() Config {
 		HealthIntervalSec:  600,
 		RefreshIntervalSec: 1800,
 		ConnectTimeoutMS:   60000,
-		UpstreamAnonymous:  "https://opencode.ai/inference",
+		UpstreamAnonymous:  DefaultOpencodeBaseURL,
+		UpstreamKilo:       DefaultKiloBaseURL,
 		LogLevel:           "info",
 	}
+}
+
+// ParseChannel normalizes a channel value; unknown values fall back to opencode.
+func ParseChannel(value string) string {
+	if strings.EqualFold(strings.TrimSpace(value), ChannelKilo) {
+		return ChannelKilo
+	}
+	return ChannelOpencode
 }
 
 // Load reads and normalizes a JSON configuration file.
@@ -64,6 +101,7 @@ func Normalize(cfg Config) (Config, error) {
 	if strings.TrimSpace(cfg.Listen) == "" {
 		cfg.Listen = defaults.Listen
 	}
+	cfg.Channels = normalizeChannels(cfg.Channels)
 	cfg.ServerKeys = cleanList(cfg.ServerKeys)
 	if len(cfg.ServerKeys) == 0 {
 		return Config{}, errors.New("server_keys must contain at least one local key")
@@ -97,7 +135,33 @@ func Normalize(cfg Config) (Config, error) {
 		cfg.UpstreamAnonymous = defaults.UpstreamAnonymous
 	}
 	cfg.UpstreamAnonymous = strings.TrimRight(strings.TrimSpace(cfg.UpstreamAnonymous), "/")
+	if strings.TrimSpace(cfg.UpstreamKilo) == "" {
+		cfg.UpstreamKilo = defaults.UpstreamKilo
+	}
+	cfg.UpstreamKilo = strings.TrimRight(strings.TrimSpace(cfg.UpstreamKilo), "/")
 	return cfg, nil
+}
+
+// normalizeChannels maps an internal channel restriction to the canonical set;
+// empty input stays empty (meaning "all channels").
+func normalizeChannels(values []string) []string {
+	if len(values) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(values))
+	seen := make(map[string]bool, len(values))
+	for _, raw := range values {
+		if strings.TrimSpace(raw) == "" {
+			continue
+		}
+		channel := ParseChannel(raw)
+		if seen[channel] {
+			continue
+		}
+		seen[channel] = true
+		out = append(out, channel)
+	}
+	return out
 }
 
 func cleanList(values []string) []string {

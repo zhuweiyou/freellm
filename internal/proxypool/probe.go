@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/zhuweiyou/ocproxy/internal/model"
+	"github.com/zhuweiyou/freellm/internal/model"
 )
 
 const (

@@ -13,7 +13,7 @@ import (
 	C "github.com/metacubex/mihomo/constant"
 	"gopkg.in/yaml.v3"
 
-	"github.com/zhuweiyou/ocproxy/internal/model"
+	"github.com/zhuweiyou/freellm/internal/model"
 )
 
 // mihomoNode 把一个 Clash 节点包成 Dialer：ss / vmess / vless / trojan /

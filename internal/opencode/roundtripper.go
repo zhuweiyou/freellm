@@ -1,5 +1,5 @@
-// Package upstream bridges the opencode2api gateway to the ocproxy node pool.
-package upstream
+// Package opencode bridges the opencode2api gateway to the freellm node pool.
+package opencode
 
 import (
 	"bytes"
@@ -8,8 +8,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/zhuweiyou/ocproxy/internal/model"
-	"github.com/zhuweiyou/ocproxy/internal/proxypool"
+	"github.com/zhuweiyou/freellm/internal/model"
+	"github.com/zhuweiyou/freellm/internal/proxypool"
 	api "opencode2api/pkg/ocproxy"
 )
 
@@ -75,7 +75,7 @@ func (t *roundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 		return lastResponse, nil
 	}
 	if lastErr == nil {
-		lastErr = fmt.Errorf("ocproxy: no usable upstream node")
+		lastErr = fmt.Errorf("freellm: no usable upstream node")
 	}
 	return nil, lastErr
 }

@@ -1,0 +1,162 @@
+# AGENTS.md — freellm 代码结构与实现说明
+
+> 本文件面向开发者/智能体，说明**代码怎么写**。用户怎么用见 `README.md`。
+
+## 1. 这是什么
+
+`freellm` 是一个多渠道路由网关：把一个或多个 **Clash 订阅**解析成节点池，做健康检查与选路
+（`fill-first` / `round-robin`），再把 OpenAI / Anthropic 请求交给所选**渠道（channel）**的上游实现。
+
+渠道（channel）：
+
+| channel | 上游 | 实现 |
+| --- | --- | --- |
+| `opencode` | opencode.ai（`/inference`、`/zen`、`/zen/go`） | 复用 `opencode2api` 网关（子模块） |
+| `kilo` | `https://ai-gateway.kilo.ai/api/v1`（匿名免费层） | 内置轻量 OpenAI 兼容代理，参考 `zhuweiyou/kilo2api` |
+
+**关键设计：服务端一个进程同时挂所有渠道**，同一端口、同一 Key，`/v1/models` 合并两个渠道的免费模型，
+`/v1/chat/completions` 按模型名路由到对应渠道。没有“channel 二选一”的配置。
+
+## 2. 目录结构
+
+```
+cmd/
+  freellm/                    # 独立服务端入口：解析 -config，调用 internal/app.Run
+  magpie-freellm-sidecar/     # magpie 插件后端：一个控制进程，按 (渠道,订阅) 起多个网关实例
+internal/
+  config/                     # 配置加载/归一化（含内部 Channels 字段）
+  model/                      # 领域模型：Dialer 接口、Strategy、NodeInfo、状态分类
+  proxypool/                  # 订阅解析 + 节点拨号 + 池化（健康检查/冷却/刷新/选路）
+  opencode/                   # opencode 渠道：把池子接到 opencode2api 的自定义 transport
+  kilo/                       # kilo 渠道：上游请求/整形/SSE（见第 5 节）
+  catalog/                    # 仅模型形状转换（上游 OpenAI 行 → magpie 形状），不含任何内置模型表
+  app/                        # 组装：pool + 渠道 handler + HTTP 服务
+    app.go                    # RunConfig：按渠道集合构建 handler
+    multiplex.go              # 多渠道合并 handler（多 /v1/models、按模型路由 chat）
+    http.go                   # /healthz、/freellm/health、chi 鉴权中间件
+    auth.go / stats.go
+magpie-freellm/               # magpie 插件（Node ESM）：一个包，两个 provider
+  index.mjs                   # 导出 FreellmOpencodePlugin / FreellmKiloPlugin
+  sidecar.mjs                 # SidecarManager：控制进程与实例生命周期
+  models.mjs                  # 只 fetch 实例的 /magpie/models（模型数据在 Go）
+thirdparty/opencode2api/      # git submodule，opencode 渠道专用
+```
+
+## 3. 运行模型（服务端 vs sidecar）
+
+- **服务端**（`cmd/freellm`）：`config.Channels` 为空 ⇒ 挂**所有渠道**（opencode + kilo），用
+  `mergedHandler` 合并。适用单实例对外提供全部免费模型。
+- **sidecar**（`cmd/magpie-freellm-sidecar`）：为每个 `(channel, subscription)` 起一个实例，给该实例
+  设 `cfg.Channels = []string{channel}` ⇒ 只挂单个渠道。magpie 里 `freellm-opencode` / `freellm-kilo`
+  两张卡各自单渠道，互不干扰，模型在 magpie 侧合并。
+
+`Config.Channels` 是 `json:"-"` 的内部字段，**不来自配置文件**；普通服务端永远走“全部渠道”。
+
+## 4. opencode 渠道
+
+- `internal/opencode/roundtripper.go`：`NewClients(pool, timeout)` 返回 regular / bun 两个
+  `*http.Client`，其 transport 对每次尝试从池子取节点拨号，并在 403/429/5xx 时换节点重试。
+- `internal/app/app.go` 通过 `opencode2api` 的 `api.SetProxyTransportFactory` 把这两个 client 注入
+  `opencode2api` 网关（`api.New`），`gw.Handler()` 即该渠道的 HTTP handler。
+- 因为 `SetProxyTransportFactory` 是**进程级**的，`gatewayBuildMu` 串行化 setter + 构造，保证同进程多个
+  实例各自绑定自己的池子。
+
+## 5. kilo 渠道（`internal/kilo`）
+
+按 `kilo2api` 的方式请求上游匿名免费层：
+
+- **鉴权与头**：`Authorization: Bearer anonymous`；`user-agent: opencode-kilo-provider/7.0.0`、
+  `http-referer: https://kilo.ai/`、`x-title: Kilo Code`、`x-kilocode-editorname`、
+  `x-kilocode-machineid`（进程内稳定）、`x-kilocode-taskid` / `x-kilocode-projectid`（每请求随机）。
+- **请求整形**（`sse.go: buildPayload/cleanMessages`）：`messages[].reasoning_content → reasoning`、
+  补 `stream_options.include_usage`、删 `api_key/apiKey/metadata`、工具调用 `arguments` 对象转字符串。
+- **响应**：流式逐帧把 `reasoning` 镜像成 `reasoning_content`（`sseMirror`）；非流式把上游 SSE 聚合成
+  一个 `chat.completion`（`sseCollector`）或给 JSON 补 `reasoning_content`（`decorateJSON`）。
+- **错误**：上游非 2xx 翻成 OpenAI 风格错误体（`upstreamErrorBody`）。
+- **模型目录**：`GET /models` 只保留免费模型（`isFree` 字段优先，其次 `kilo-auto/free`、
+  `openrouter/free`、`*:free`、价格全 0）。带 TTL 缓存（10 分钟）。
+- **模型 id 映射**：Kilo 真实模型名常含 `/`（`kilo-auto/free`）。对外暴露时替换为 `-`
+  （`publicID` → `kilo-auto-free`），转发时用缓存里的别名表还原成真实 id（`resolveModel`）。
+- **模型列表来源**：首次从上游真实 `/v1/models` 拉取（经节点池请求），成功后**内存缓存**，之后直接用内存
+  缓存不再打上游。**没有本地内置表、没有兜底**：拉取失败就是空列表，绝不编造模型（失败不缓存，下次重试）。
+- **路由判据**：合并服务端按**模型归属**路由（见第 6 节）——该 id 在 kilo 目录里→kilo，否则→opencode；不加前缀。
+
+## 6. 多渠道合并 + 模型目录（`internal/app/multiplex.go`、`internal/catalog`）
+
+`internal/catalog` **只做形状转换，不含任何内置模型表**：
+- `catalog.TableRows(rows)`：把上游 `/v1/models` 行转成 magpie 模型表 `{ id: entry }`，跳过空 id 与重复 id。
+- `catalog.EntryFromRaw(row)`：单行转 magpie 形状（context/limit/capabilities/variants 等）。
+
+模型数据**只来自上游真实 `/v1/models`，没有本地兜底**（拿不到就是空列表，绝不编造）。缓存是**每实例一份**的
+进程内存缓存（`modelCache`，按渠道），首次成功拉取后直接用内存、不再打上游；失败不缓存，下次自动重试。
+
+合并服务端（`mergedHandler`）：
+- `GET /v1/models`：**并发**用 `cache.rows` 取 opencode、kilo 两路真实目录（首次经 `fetchRows` 拉，各 5s
+  超时；之后走内存缓存）。两路 handler 的 `/v1/models` 都是**经节点池请求上游**得到的（opencode：opencode2api
+  用 `node.proxy.client` 拉上游 `/v1/models`，见子模块 `refresh.go`；kilo：`internal/kilo` 用池子 client 拉
+  `ai-gateway.kilo.ai/api/v1/models`）。合并时**不加任何渠道前缀**；同一个 id 若两个渠道都有，只保留一条并
+  归 opencode（避免合并列表里同一模型出现两次）。
+- `POST /v1/chat/completions`：按模型归属路由（`chatChannel`）——先看是否在 opencode 目录（在 → opencode），
+  否则看是否在 kilo 目录（在 → kilo），都不在 → opencode；与列表去重一致（撞 id 归 opencode）。模型 id
+  **原样转发**，不改写、不加/去前缀。
+- 其它路径（`/v1/responses`、`/v1/messages` 等）转发给 opencode handler。
+- `/healthz` 返回 `{status, channels:[opencode,kilo]}`。
+
+单渠道实例（sidecar / magpie）：`withPluginModels` 给该实例加 `GET /magpie/models`，用 `fetchRows` 取该渠道
+真实 `/v1/models`（同样经节点池）再 `catalog.TableRows` 转 magpie 形状，**无兜底**。模型 id 不加前缀。
+
+## 7. 配置字段（`internal/config/config.go`）
+
+| 字段 | 说明 |
+| --- | --- |
+| `listen` | 监听地址 |
+| `server_keys` | 客户端 Key（多个） |
+| `subscriptions` | Clash 订阅地址/本地路径（可多个） |
+| `strategy` | `fill-first` / `round-robin` |
+| `retry` | 单请求最多尝试节点数 |
+| `health_interval_sec` / `refresh_interval_sec` | 健康检查 / 订阅刷新间隔，0 关闭 |
+| `connect_timeout_ms` | 建连超时 |
+| `upstream_anonymous` | 可选，覆盖 opencode 匿名上游（默认 `https://opencode.ai/inference`，测试/镜像用） |
+| `upstream_kilo` | 可选，覆盖 kilo 上游（默认 `https://ai-gateway.kilo.ai/api/v1`） |
+| `log_level` | `info` / `debug` |
+| `Channels` | **内部字段**（`json:"-"`），不来自配置；sidecar 用它把实例限定到单渠道 |
+
+`upstream_*` 不是环境变量，只是可选的上游覆盖，平时不用写（默认值内置）。`Load` 用
+`DisallowUnknownFields`，写错字段会报错。
+
+## 8. 子模块 opencode2api
+
+`thirdparty/opencode2api` 是 git submodule，指向 `zhuweiyou/opencode2api` 的 `ocproxy-dep` 分支，只有
+`opencode` 渠道用。`go.mod` 用 `replace opencode2api => ./thirdparty/opencode2api`。构建前：
+`git submodule update --init --recursive`。上游更新只在子模块里做（见历史 README），本仓库只 bump 指针。
+`opencode2api/pkg/ocproxy` 是依赖仓库的包名，本仓库重命名时**保留**不改。
+
+## 9. magpie 插件（`magpie-freellm`）
+
+- magpie 把插件包里**每个以 `Plugin` 结尾的具名导出**当作独立 provider。因此 `index.mjs` 导出
+  `FreellmOpencodePlugin` 和 `FreellmKiloPlugin`，对应 provider id `freellm-opencode` / `freellm-kilo`。
+- `CHANNELS` 表：每个渠道的 `id` / `name` / `sidecar`（传给 Go 的 channel 值）/ `icon`。**不含任何模型数据**。
+- 共享一个 `SidecarManager`（按 directory 缓存），一个控制进程承载所有实例。
+- `sidecar.mjs`：`ensure(channel, subscription, strategy)` 以 `channel::subscription` 为键，POST
+  `/instances {channel, subscription, strategy}` 拿到某个 loopback 端口的网关实例；`health/restart/stop`
+  同理带 channel。控制进程可被新插件 host 通过 `control.json` 认领。
+- `models.mjs`：只有 `read(instance)`，`fetch` 实例的 `/magpie/models` 并原样返回 Go 生成的 magpie
+  模型表。**没有任何模型名/上下文/形状逻辑**（全部在 Go 的 `internal/catalog`）。
+- 账号 = 一个 Clash 订阅；`auth.methods[0]` 是 keyless 的订阅输入 + 策略选择，无 channel 选择。
+
+## 10. 构建 / 测试
+
+```bash
+make build   # bin/freellm、bin/magpie-freellm-sidecar
+make vet
+make test    # go test ./...
+cd magpie-freellm && node --test test/plugin.test.mjs
+```
+
+约定：Go 代码 `gofmt`；错误对外统一 OpenAI 风格；日志用 slog（服务端）/ log（sidecar）。
+
+## 11. 上游参考
+
+- `https://github.com/zhuweiyou/kilo2api`（kilo 上游请求/整形/SSE 的原始实现）
+- `thirdparty/opencode2api`（opencode 网关）
+- magpie 多 provider 约定：一个包多个以 `Plugin` 结尾的具名导出 = 多个供应商。

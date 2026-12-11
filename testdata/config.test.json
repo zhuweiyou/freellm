@@ -1,7 +1,7 @@
 {
   "listen": "127.0.0.1:8090",
   "server_keys": [
-    "sk-ocproxy-test"
+    "sk-freellm-test"
   ],
   "subscriptions": [
     "testdata/local-clash.yaml"

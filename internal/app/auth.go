@@ -15,7 +15,7 @@ func authMiddleware(clientKeys []string, internalKey string) func(http.Handler) 
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if !validClientKey(r, clientKeys) {
-				w.Header().Set("WWW-Authenticate", `Bearer realm="ocproxy"`)
+				w.Header().Set("WWW-Authenticate", `Bearer realm="freellm"`)
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
 				return
 			}
@@ -49,5 +49,5 @@ func randomInternalKey() (string, error) {
 	if _, err := rand.Read(buf); err != nil {
 		return "", err
 	}
-	return "ocproxy-internal-" + hex.EncodeToString(buf), nil
+	return "freellm-internal-" + hex.EncodeToString(buf), nil
 }

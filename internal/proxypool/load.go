@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zhuweiyou/ocproxy/internal/model"
+	"github.com/zhuweiyou/freellm/internal/model"
 )
 
 func (p *Pool) load(ctx context.Context) error {

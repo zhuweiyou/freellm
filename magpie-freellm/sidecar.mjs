@@ -1,7 +1,7 @@
-// Sidecar lifecycle for the magpie-ocproxy plugin.
+// Sidecar lifecycle for the magpie-freellm plugin.
 //
-// There is exactly one magpie-ocproxy-sidecar process per magpie plugin host.
-// That process hosts one independent ocproxy gateway instance per subscription
+// There is exactly one magpie-freellm-sidecar process per magpie plugin host.
+// That process hosts one independent freellm gateway instance per subscription
 // (its own node pool, fill-first rotation, health loop and refresh loop), so the
 // Node side only manages a single control process plus a map of subscriptions.
 
@@ -13,7 +13,7 @@ import { createServer } from "node:net"
 import { basename, dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 
-export const ROOT = "magpie-ocproxy"
+export const ROOT = "magpie-freellm"
 const here = dirname(fileURLToPath(import.meta.url))
 
 export function normalizeSubscription(value) {
@@ -38,6 +38,12 @@ export function normalizeStrategy(value) {
   return strategy === "round-robin" || strategy === "round_robin" || strategy === "rr" ? "round-robin" : "fill-first"
 }
 
+// normalizeChannel maps a channel to the value the Go sidecar expects; anything
+// that is not "kilo" is treated as the default "opencode" channel.
+export function normalizeChannel(value) {
+  return String(value ?? "").trim().toLowerCase() === "kilo" ? "kilo" : "opencode"
+}
+
 function shortHash(value) {
   return createHash("sha256").update(String(value)).digest("hex").slice(0, 6)
 }
@@ -54,15 +60,15 @@ export function accountName(value) {
 }
 
 function binaryName() {
-  return process.platform === "win32" ? "magpie-ocproxy-sidecar.exe" : "magpie-ocproxy-sidecar"
+  return process.platform === "win32" ? "magpie-freellm-sidecar.exe" : "magpie-freellm-sidecar"
 }
 
 export function binaryCandidates(directory) {
   const name = binaryName()
   const candidates = []
-  if (process.env.OCPROXY_SIDECAR_BIN) candidates.push(process.env.OCPROXY_SIDECAR_BIN)
+  if (process.env.FREELLM_SIDECAR_BIN) candidates.push(process.env.FREELLM_SIDECAR_BIN)
   candidates.push(join(directory, ROOT, "bin", name))
-  // Running straight from the ocproxy repo: <repo>/magpie-ocproxy + <repo>/bin.
+  // Running straight from the freellm repo: <repo>/magpie-freellm + <repo>/bin.
   candidates.push(join(here, "..", "bin", name))
   for (const path of String(process.env.PATH ?? "").split(process.platform === "win32" ? ";" : ":")) {
     if (path) candidates.push(join(path, name))
@@ -81,8 +87,8 @@ export function findBinary(directory) {
   if (found) return found
   throw new Error(
     `找不到 ${binaryName()}：请先执行 ` +
-      `go build -o bin/${binaryName()} ./cmd/magpie-ocproxy-sidecar，` +
-      `或设置 OCPROXY_SIDECAR_BIN 指向它。`,
+      `go build -o bin/${binaryName()} ./cmd/magpie-freellm-sidecar，` +
+      `或设置 FREELLM_SIDECAR_BIN 指向它。`,
   )
 }
 
@@ -140,7 +146,7 @@ export class SidecarManager {
       try {
         const plugins = JSON.parse(await readFile(join(this.directory, "plugins.json"), "utf8"))
         const entry = Array.isArray(plugins?.plugins)
-          ? plugins.plugins.find((item) => String(item?.spec ?? "").includes("magpie-ocproxy"))
+          ? plugins.plugins.find((item) => String(item?.spec ?? "").includes("magpie-freellm"))
           : null
         if (entry?.off === true) off = true
       } catch {}
@@ -234,7 +240,7 @@ export class SidecarManager {
     const port = await freePort()
     const key = `sk-control-${randomBytes(24).toString("hex")}`
     const binary = findBinary(this.directory)
-    this.log("starting magpie-ocproxy-sidecar control process")
+    this.log("starting magpie-freellm-sidecar control process")
     const child = spawn(binary, ["-listen", `127.0.0.1:${port}`, "-key", key], {
       stdio: "ignore",
       windowsHide: true,
@@ -244,7 +250,7 @@ export class SidecarManager {
     const deadline = Date.now() + 30_000
     while (Date.now() < deadline) {
       if (child.exitCode !== null) {
-        throw new Error(`magpie-ocproxy-sidecar 启动失败（退出码 ${child.exitCode}）`)
+        throw new Error(`magpie-freellm-sidecar 启动失败（退出码 ${child.exitCode}）`)
       }
       if (await this.#controlHealthy(control)) {
         await this.#saveControl(control)
@@ -256,7 +262,7 @@ export class SidecarManager {
     try {
       child.kill("SIGKILL")
     } catch {}
-    throw new Error("magpie-ocproxy-sidecar 控制端口启动超时")
+    throw new Error("magpie-freellm-sidecar 控制端口启动超时")
   }
 
   async #controlCall(method, path, body) {
@@ -276,7 +282,7 @@ export class SidecarManager {
 
   async #instanceHealthy(entry) {
     try {
-      const res = await fetch(`http://127.0.0.1:${entry.port}/ocproxy/health`, {
+      const res = await fetch(`http://127.0.0.1:${entry.port}/freellm/health`, {
         signal: AbortSignal.timeout(1000),
       })
       if (!res.ok) return false
@@ -287,52 +293,62 @@ export class SidecarManager {
     }
   }
 
-  async ensure(subscription, strategy = "fill-first") {
+  // ensure returns a running gateway instance for one (channel, subscription).
+  // The same subscription can back both channels, so the cache key includes the
+  // channel.
+  async ensure(channel, subscription, strategy = "fill-first") {
     if (this.providerOff) throw new Error("provider is off")
-    const key = normalizeSubscription(subscription)
-    if (!key) throw new Error("订阅地址为空或格式不正确")
+    const chan = normalizeChannel(channel)
+    const sub = normalizeSubscription(subscription)
+    if (!sub) throw new Error("订阅地址为空或格式不正确")
     const wanted = normalizeStrategy(strategy)
+    const key = `${chan}::${sub}`
 
     const cached = this.instances.get(key)
     if (cached && cached.strategy === wanted && (await this.#instanceHealthy(cached))) return cached
 
-    const created = await this.#controlCall("POST", "/instances", { subscription: key, strategy: wanted })
+    const created = await this.#controlCall("POST", "/instances", { channel: chan, subscription: sub, strategy: wanted })
     const entry = {
       id: String(created.id),
       port: Number(created.port),
       key: String(created.key),
       strategy: String(created.strategy || wanted),
-      subscription: key,
+      channel: String(created.channel || chan),
+      subscription: sub,
     }
     this.instances.set(key, entry)
     return entry
   }
 
   async #healthOf(entry) {
-    const res = await fetch(`http://127.0.0.1:${entry.port}/ocproxy/health`, {
+    const res = await fetch(`http://127.0.0.1:${entry.port}/freellm/health`, {
       signal: AbortSignal.timeout(3000),
     })
-    if (!res.ok) throw new Error(`ocproxy /ocproxy/health 返回 ${res.status}`)
+    if (!res.ok) throw new Error(`freellm /freellm/health 返回 ${res.status}`)
     return res.json()
   }
 
-  async health(subscription, strategy = "fill-first") {
-    const entry = await this.ensure(subscription, strategy)
+  async health(channel, subscription, strategy = "fill-first") {
+    const entry = await this.ensure(channel, subscription, strategy)
     return this.#healthOf(entry)
   }
 
-  async restart(subscription, strategy = "fill-first") {
-    const key = normalizeSubscription(subscription)
-    const entry = this.instances.get(key) ?? (await this.ensure(key, strategy))
+  async restart(channel, subscription, strategy = "fill-first") {
+    const chan = normalizeChannel(channel)
+    const sub = normalizeSubscription(subscription)
+    const key = `${chan}::${sub}`
+    const entry = this.instances.get(key) ?? (await this.ensure(chan, sub, strategy))
     await this.#controlCall("DELETE", `/instances/${encodeURIComponent(entry.id)}`)
     this.instances.delete(key)
-    const fresh = await this.ensure(key, strategy)
+    const fresh = await this.ensure(chan, sub, strategy)
     return this.#healthOf(fresh)
   }
 
-  async stop(subscription) {
-    const key = normalizeSubscription(subscription)
-    if (!key) return
+  async stop(channel, subscription) {
+    const chan = normalizeChannel(channel)
+    const sub = normalizeSubscription(subscription)
+    if (!sub) return
+    const key = `${chan}::${sub}`
     const entry = this.instances.get(key)
     this.instances.delete(key)
     if (entry) {

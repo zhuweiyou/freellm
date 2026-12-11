@@ -5,12 +5,12 @@ import (
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/zhuweiyou/ocproxy/internal/proxypool"
+	"github.com/zhuweiyou/freellm/internal/proxypool"
 )
 
 func newHandler(gateway http.Handler, pool *proxypool.Pool, subscriptions int, clientKeys []string, internalKey string) http.Handler {
 	router := chi.NewRouter()
-	router.Get("/ocproxy/health", func(w http.ResponseWriter, r *http.Request) {
+	router.Get("/freellm/health", func(w http.ResponseWriter, r *http.Request) {
 		total, healthy, cooling, unknown := pool.Stats()
 		writeJSON(w, map[string]any{
 			"status":        "ok",

@@ -7,11 +7,11 @@ BIN_EXT :=
 endif
 
 build:
-	go build -trimpath -ldflags "-s -w" -o bin/ocproxy$(BIN_EXT) ./cmd/ocproxy
-	go build -trimpath -ldflags "-s -w" -o bin/magpie-ocproxy-sidecar$(BIN_EXT) ./cmd/magpie-ocproxy-sidecar
+	go build -trimpath -ldflags "-s -w" -o bin/freellm$(BIN_EXT) ./cmd/freellm
+	go build -trimpath -ldflags "-s -w" -o bin/magpie-freellm-sidecar$(BIN_EXT) ./cmd/magpie-freellm-sidecar
 
 run: build
-	./bin/ocproxy$(BIN_EXT) -config config.json
+	./bin/freellm$(BIN_EXT) -config config.json
 
 test:
 	go test ./...

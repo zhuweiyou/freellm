@@ -17,7 +17,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/zhuweiyou/ocproxy/internal/model"
+	"github.com/zhuweiyou/freellm/internal/model"
 )
 
 // StatsStore 是节点池需要的统计读写子集。

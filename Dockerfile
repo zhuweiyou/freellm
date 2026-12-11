@@ -6,13 +6,13 @@ COPY go.mod go.sum ./
 COPY thirdparty/opencode2api/go.mod thirdparty/opencode2api/go.sum ./thirdparty/opencode2api/
 RUN go mod download
 COPY . .
-RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/ocproxy ./cmd/ocproxy
+RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/freellm ./cmd/freellm
 
 FROM alpine:3.22
-RUN apk add --no-cache ca-certificates tzdata && addgroup -S ocproxy && adduser -S -G ocproxy ocproxy
+RUN apk add --no-cache ca-certificates tzdata && addgroup -S freellm && adduser -S -G freellm freellm
 WORKDIR /app
-COPY --from=builder /out/ocproxy /usr/local/bin/ocproxy
-USER ocproxy
+COPY --from=builder /out/freellm /usr/local/bin/freellm
+USER freellm
 EXPOSE 8090
-ENTRYPOINT ["/usr/local/bin/ocproxy"]
+ENTRYPOINT ["/usr/local/bin/freellm"]
 CMD ["-config", "/app/config.json"]

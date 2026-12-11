@@ -1,6 +1,6 @@
 package proxypool
 
-import "github.com/zhuweiyou/ocproxy/internal/model"
+import "github.com/zhuweiyou/freellm/internal/model"
 
 // ParseSubscription 把订阅正文变成出口列表：
 //  1. 先按 Clash YAML（proxies:）交给 mihomo 解析，支持
