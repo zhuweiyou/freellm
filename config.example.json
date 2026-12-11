@@ -4,6 +4,7 @@
   "subscriptions": [
     "https://example.com/subscription.yaml"
   ],
+  "channels": ["opencode", "kilo"],
   "strategy": "fill-first",
   "retry": 3,
   "health_interval_sec": 600,

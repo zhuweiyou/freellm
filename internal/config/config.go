@@ -30,11 +30,11 @@ var AllChannels = []string{ChannelOpencode, ChannelKilo}
 
 // Config is the on-disk freellm configuration.
 //
-// There is intentionally no "channel" switch: a freellm server serves every
-// channel at once (opencode + kilo) on the same port, merging their model
-// catalogs and routing each request by model. The `Channels` field is internal
-// (json:"-") and only used by the magpie sidecar to host a single-channel
-// instance per provider; it is never read from the config file.
+// A freellm server can mount every channel at once (opencode + kilo, the default)
+// or be restricted to a subset via the "channels" field. Within an instance all
+// mounted channels share one port, one key and one merged model catalog; each
+// request is routed by model. The magpie sidecar sets Channels programmatically
+// to host a single-channel instance per provider.
 type Config struct {
 	Listen             string   `json:"listen"`
 	ServerKeys         []string `json:"server_keys"`
@@ -48,10 +48,11 @@ type Config struct {
 	UpstreamKilo       string   `json:"upstream_kilo,omitempty"`
 	LogLevel           string   `json:"log_level"`
 
-	// Channels restricts which channels a gateway instance mounts. Empty means
-	// "all channels". Not serialized; set by the sidecar for per-provider
-	// instances.
-	Channels []string `json:"-"`
+	// Channels restricts which channels this gateway mounts. Empty (or omitted)
+	// means all channels. A server sets it from the config file, e.g.
+	// "channels": ["opencode"] or ["kilo"]; the magpie sidecar also sets it
+	// programmatically to a single channel per provider instance.
+	Channels []string `json:"channels,omitempty"`
 }
 
 // Default returns a configuration with the documented defaults.
@@ -101,7 +102,11 @@ func Normalize(cfg Config) (Config, error) {
 	if strings.TrimSpace(cfg.Listen) == "" {
 		cfg.Listen = defaults.Listen
 	}
-	cfg.Channels = normalizeChannels(cfg.Channels)
+	channels, err := normalizeChannels(cfg.Channels)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.Channels = channels
 	cfg.ServerKeys = cleanList(cfg.ServerKeys)
 	if len(cfg.ServerKeys) == 0 {
 		return Config{}, errors.New("server_keys must contain at least one local key")
@@ -142,26 +147,46 @@ func Normalize(cfg Config) (Config, error) {
 	return cfg, nil
 }
 
-// normalizeChannels maps an internal channel restriction to the canonical set;
-// empty input stays empty (meaning "all channels").
-func normalizeChannels(values []string) []string {
+// normalizeChannels validates a channel restriction to the canonical set; empty
+// input stays nil (meaning "all channels"). Unknown names are an error so a typo
+// in "channels" does not silently change which channels are served.
+func normalizeChannels(values []string) ([]string, error) {
 	if len(values) == 0 {
-		return nil
+		return nil, nil
 	}
 	out := make([]string, 0, len(values))
 	seen := make(map[string]bool, len(values))
 	for _, raw := range values {
-		if strings.TrimSpace(raw) == "" {
+		value := strings.TrimSpace(raw)
+		if value == "" {
 			continue
 		}
-		channel := ParseChannel(raw)
+		channel, ok := strictChannel(value)
+		if !ok {
+			return nil, fmt.Errorf("channels: unknown channel %q (valid: %s, %s)", value, ChannelOpencode, ChannelKilo)
+		}
 		if seen[channel] {
 			continue
 		}
 		seen[channel] = true
 		out = append(out, channel)
 	}
-	return out
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return out, nil
+}
+
+// strictChannel normalizes a channel name and reports whether it is valid.
+func strictChannel(value string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case ChannelOpencode:
+		return ChannelOpencode, true
+	case ChannelKilo:
+		return ChannelKilo, true
+	default:
+		return "", false
+	}
 }
 
 func cleanList(values []string) []string {

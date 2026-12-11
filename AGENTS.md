@@ -15,7 +15,7 @@
 | `kilo` | `https://ai-gateway.kilo.ai/api/v1`（匿名免费层） | 内置轻量 OpenAI 兼容代理，参考 `zhuweiyou/kilo2api` |
 
 **关键设计：服务端一个进程同时挂所有渠道**，同一端口、同一 Key，`/v1/models` 合并两个渠道的免费模型，
-`/v1/chat/completions` 按模型名路由到对应渠道。没有“channel 二选一”的配置。
+`/v1/chat/completions` 按模型名路由到对应渠道。默认同时挂所有渠道；可用 `channels` 配置限制（见第 7 节）。
 
 ## 2. 目录结构
 
@@ -24,7 +24,7 @@ cmd/
   freellm/                    # 独立服务端入口：解析 -config，调用 internal/app.Run
   magpie-freellm-sidecar/     # magpie 插件后端：一个控制进程，按 (渠道,订阅) 起多个网关实例
 internal/
-  config/                     # 配置加载/归一化（含内部 Channels 字段）
+  config/                     # 配置加载/归一化（含 channels 渠道限制）
   model/                      # 领域模型：Dialer 接口、Strategy、NodeInfo、状态分类
   proxypool/                  # 订阅解析 + 节点拨号 + 池化（健康检查/冷却/刷新/选路）
   opencode/                   # opencode 渠道：transport + 内置模型表（models.go）
@@ -50,7 +50,7 @@ thirdparty/opencode2api/      # git submodule，opencode 渠道专用
   设 `cfg.Channels = []string{channel}` ⇒ 只挂单个渠道。magpie 里 `freellm-opencode` / `freellm-kilo`
   两张卡各自单渠道，互不干扰，模型在 magpie 侧合并。
 
-`Config.Channels` 是 `json:"-"` 的内部字段，**不来自配置文件**；普通服务端永远走“全部渠道”。
+`channels` 配置项可限制服务端挂载的渠道（空/省略 = 全部）；magpie sidecar 仍用同一字段把实例限定到单渠道。
 
 ## 4. opencode 渠道
 
@@ -125,7 +125,7 @@ opencode / kilo 两路的 `/v1/models` 都直接返回内置数据（opencode：
 | `upstream_anonymous` | 可选，覆盖 opencode 匿名上游（默认 `https://opencode.ai/inference`，测试/镜像用） |
 | `upstream_kilo` | 可选，覆盖 kilo 上游（默认 `https://ai-gateway.kilo.ai/api/v1`） |
 | `log_level` | `info` / `debug` |
-| `Channels` | **内部字段**（`json:"-"`），不来自配置；sidecar 用它把实例限定到单渠道 |
+| `channels` | 可选，限制服务端挂载的渠道（`["opencode"]` / `["kilo"]` / 两者）；空或省略 = 全部。sidecar 也用它设单渠道 |
 
 `upstream_*` 不是环境变量，只是可选的上游覆盖，平时不用写（默认值内置）。`Load` 用
 `DisallowUnknownFields`，写错字段会报错。

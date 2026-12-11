@@ -58,6 +58,7 @@ cp config.example.json config.json
   "listen": "127.0.0.1:8090",
   "server_keys": ["换成你自己的key"],
   "subscriptions": ["你的 Clash 订阅地址或本地 yml 路径"],
+  "channels": ["opencode", "kilo"],
   "strategy": "fill-first",
   "retry": 3,
   "health_interval_sec": 600,
@@ -69,6 +70,7 @@ cp config.example.json config.json
 
 - `server_keys`：客户端访问用的 Key（可多个）
 - `subscriptions`：Clash 订阅地址，支持 `https://`、`http://`、`file://` 或本地路径，可填多个
+- `channels`：要挂载的渠道，取值 `opencode` / `kilo`（可只填一个来只开单渠道）；**不填或留空数组 = 两个渠道全开**
 - `strategy`：`fill-first`（默认，固定节点直到失败）或 `round-robin`（每次换节点）
 
 ### 2. 本地运行
