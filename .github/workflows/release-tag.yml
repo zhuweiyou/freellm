@@ -32,6 +32,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
         with:
+          ref: main
           submodules: recursive
           persist-credentials: false
       - name: Set up Go
@@ -57,6 +58,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
         with:
+          ref: main
           fetch-depth: 0
           token: ${{ github.token }}
 
@@ -121,6 +123,52 @@ jobs:
             echo "version=$NEXT"
           } >> "$GITHUB_OUTPUT"
           echo "Releasing $NEXT (${BUMP}, previous: ${LAST:-none})"
+
+      - name: Bump package version
+        if: steps.version.outputs.already == 'false'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        # 让插件包版本跟随发版 tag：修改 package.json，若存在 package-lock.json
+        # 也同步修改，然后自动提交到 main。这样不需要手动维护版本号。
+        run: |
+          set -euo pipefail
+          VERSION="${VERSION#v}"
+          PACKAGE="magpie-freellm/package.json"
+          if [ ! -f "$PACKAGE" ]; then
+            echo "no $PACKAGE, skipping package version bump"
+            exit 0
+          fi
+
+          CURRENT=$(jq -r '.version // ""' "$PACKAGE")
+          if [ "$CURRENT" = "$VERSION" ]; then
+            echo "package version already $VERSION; nothing to commit"
+            exit 0
+          fi
+
+          TMP=$(mktemp)
+          jq --arg version "$VERSION" '.version = $version' "$PACKAGE" > "$TMP"
+          mv "$TMP" "$PACKAGE"
+
+          LOCK="magpie-freellm/package-lock.json"
+          if [ -f "$LOCK" ]; then
+            TMP=$(mktemp)
+            jq --arg version "$VERSION" '.version = $version | .packages = (.packages // {}) | .packages[""].version = $version' "$LOCK" > "$TMP"
+            mv "$TMP" "$LOCK"
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "$PACKAGE"
+          if [ -f "$LOCK" ]; then
+            git add "$LOCK"
+          fi
+          if git diff --cached --quiet; then
+            echo "package version already $VERSION; no commit"
+          else
+            git commit -m "chore(release): v$VERSION"
+            git push origin HEAD:main
+            echo "Committed package version $VERSION"
+          fi
 
       - name: Tag and push
         if: steps.version.outputs.already == 'false'

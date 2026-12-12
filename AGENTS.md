@@ -161,6 +161,7 @@ cd magpie-freellm && node --test test/plugin.test.mjs
 ```
 
 发版只在 GitHub Actions 的 **Release tag** workflow 手动触发，选择 `patch` / `minor` / `major`，不再由 `main` push 自动触发。
+workflow 会在打 tag 前自动把 `magpie-freellm/package.json` 和 `magpie-freellm/package-lock.json` 的版本号改成同一个版本，并提交到 `main`。
 
 约定：Go 代码 `gofmt`；错误对外统一 OpenAI 风格；日志用 slog（服务端）/ log（sidecar）。
 HTTP 路由统一使用 **go-chi**，鉴权使用 chi middleware；不要在业务 handler 内判断路径、HTTP method 或权限。
