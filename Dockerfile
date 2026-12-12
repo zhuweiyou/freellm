@@ -15,4 +15,4 @@ COPY --from=builder /out/freellm /usr/local/bin/freellm
 USER freellm
 EXPOSE 8090
 ENTRYPOINT ["/usr/local/bin/freellm"]
-CMD ["-config", "/app/config.json"]
+CMD ["-config", "/app/config.toml"]

@@ -23,7 +23,7 @@
 ### 1. 安装
 
 ```bash
-go install ./cmd/magpie-freellm-sidecar
+make build
 magpie plugin add ./magpie-freellm
 ```
 
@@ -48,30 +48,36 @@ magpie plugin add ./magpie-freellm
 ### 1. 准备配置
 
 ```bash
-cp config.example.json config.json
+cp config.example.toml config.toml
 ```
 
-编辑 `config.json`：
+编辑 `config.toml`：
 
-```json
-{
-  "listen": "127.0.0.1:8090",
-  "server_keys": ["换成你自己的key"],
-  "subscriptions": ["你的 Clash 订阅地址或本地 yml 路径"],
-  "channels": ["opencode", "kilo"],
-  "strategy": "fill-first",
-  "retry": 3,
-  "health_interval_sec": 600,
-  "refresh_interval_sec": 1800,
-  "connect_timeout_ms": 60000,
-  "log_level": "info"
-}
+```toml
+listen = "127.0.0.1:8090"
+server_keys = ["换成你自己的key"]
+subscriptions = ["你的 Clash 订阅地址或本地 yml 路径"]
+channels = ["opencode", "kilo"]
+strategy = "fill-first"
+retry = 3
+health_check_interval = "10m"
+subscription_refresh_interval = "30m"
+connect_timeout = "60s"
+log_level = "info"
 ```
 
-- `server_keys`：客户端访问用的 Key（可多个）
-- `subscriptions`：Clash 订阅地址，支持 `https://`、`http://`、`file://` 或本地路径，可填多个
-- `channels`：要挂载的渠道，取值 `opencode` / `kilo`（可只填一个来只开单渠道）；**不填或留空数组 = 两个渠道全开**
+- `listen`：监听地址，默认 `127.0.0.1:8090`
+- `server_keys`：客户端访问用的 Key，可填多个；必填
+- `subscriptions`：Clash 订阅地址，支持 `https://`、`http://`、`file://` 或本地路径，可填多个；必填
+- `channels`：要挂载的渠道，取值 `opencode` / `kilo`（可只填一个来只开单渠道）；不填或留空数组 = 两个渠道全开
 - `strategy`：`fill-first`（默认，固定节点直到失败）或 `round-robin`（每次换节点）
+- `retry`：单请求最多尝试节点数，`1-20`，默认 `3`
+- `health_check_interval`：健康检查间隔，Go duration 格式，如 `"30s"`、`"10m"`；`"0s"` 表示关闭，默认 `"10m"`
+- `subscription_refresh_interval`：订阅刷新间隔，Go duration 格式；`"0s"` 表示关闭，默认 `"30m"`
+- `connect_timeout`：建连超时，Go duration 格式，如 `"60s"`，默认 `"60s"`
+- `upstream_opencode`：可选，覆盖 opencode 匿名上游，默认 `https://opencode.ai/inference`
+- `upstream_kilo`：可选，覆盖 kilo 上游，默认 `https://ai-gateway.kilo.ai/api/v1`
+- `log_level`：日志级别，`info` / `debug`，默认 `info`
 
 ### 2. 本地运行
 
@@ -79,7 +85,7 @@ cp config.example.json config.json
 
 ```bash
 make build
-./bin/freellm -config config.json
+./bin/freellm -config config.toml
 ```
 
 ### 3. Docker 运行
@@ -89,7 +95,7 @@ make build
 ```bash
 docker pull ghcr.io/zhuweiyou/freellm:latest
 docker run -d --name freellm -p 8090:8090 \
-  -v "$PWD/config.json:/app/config.json:ro" \
+  -v "$PWD/config.toml:/app/config.toml:ro" \
   ghcr.io/zhuweiyou/freellm:latest
 ```
 
@@ -98,7 +104,7 @@ docker run -d --name freellm -p 8090:8090 \
 ```bash
 docker build -t freellm .
 docker run -d --name freellm -p 8090:8090 \
-  -v "$PWD/config.json:/app/config.json:ro" freellm
+  -v "$PWD/config.toml:/app/config.toml:ro" freellm
 ```
 
 ### 4. 客户端接入
@@ -119,4 +125,4 @@ docker run -d --name freellm -p 8090:8090 \
 - kilo 渠道的模型名**原样保留上游 id**（含 `/`，如 `kilo-auto/free`），选择时照常用即可。
 - 健康检查按**启用的渠道**选探测目标：只开 kilo 就只探 `ai-gateway.kilo.ai`，只开 opencode 就只探 `opencode.ai`（见下方 `channels`）。
 - 模型目录是**内置**的（不实时拉上游）；上游更新时按 `AGENTS.md` 第 12 节重新写入各渠道的 `models.go` 再重编译。
-- 更详细的实现、目录结构和开发方式见 [`AGENTS.md`](AGENTS.md)。
+- 代码结构按业务模块拆分，业务包之间不互相 import；依赖由 `cmd/*/main.go` 组装，路由与鉴权统一使用 go-chi，开发细节见 [`AGENTS.md`](AGENTS.md)。

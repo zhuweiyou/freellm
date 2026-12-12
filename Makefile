@@ -11,7 +11,7 @@ build:
 	go build -trimpath -ldflags "-s -w" -o bin/magpie-freellm-sidecar$(BIN_EXT) ./cmd/magpie-freellm-sidecar
 
 run: build
-	./bin/freellm$(BIN_EXT) -config config.json
+	./bin/freellm$(BIN_EXT) -config config.toml
 
 test:
 	go test ./...

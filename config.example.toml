@@ -1,0 +1,37 @@
+# freellm 配置文件（TOML）
+
+# 监听地址，格式 host:port，默认 127.0.0.1:8090
+listen = "127.0.0.1:8090"
+
+# 客户端访问 Key，可填多个；必填，至少一个
+server_keys = ["change-this-freellm-key"]
+
+# Clash 订阅地址，可填多个；支持 http(s)://、file:// 或本地路径；必填
+subscriptions = ["https://example.com/subscription.yaml"]
+
+# 要挂载的渠道，可选值："opencode"、"kilo"；不填或空数组 = 全部渠道
+channels = ["opencode", "kilo"]
+
+# 节点选择策略，可选值："fill-first"（默认，固定节点直到失败）、"round-robin"（每次换节点）
+strategy = "fill-first"
+
+# 单请求最多尝试节点数，1-20，默认 3
+retry = 3
+
+# 健康检查间隔，Go duration 格式（如 "30s"、"10m"、"1h"）；"0s" 表示关闭，默认 "10m"
+health_check_interval = "10m"
+
+# 订阅刷新间隔，Go duration 格式；"0s" 表示关闭，默认 "30m"
+subscription_refresh_interval = "30m"
+
+# 建连超时，Go duration 格式，默认 "60s"
+connect_timeout = "60s"
+
+# 日志级别，可选值："info"、"debug"，默认 "info"
+log_level = "info"
+
+# 可选：覆盖 opencode 匿名上游，默认 https://opencode.ai/inference
+# upstream_opencode = "https://opencode.ai/inference"
+
+# 可选：覆盖 kilo 上游，默认 https://ai-gateway.kilo.ai/api/v1
+# upstream_kilo = "https://ai-gateway.kilo.ai/api/v1"

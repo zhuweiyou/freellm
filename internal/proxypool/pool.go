@@ -3,7 +3,7 @@
 //   - 构造层（subscription.go / parser.go / dial.go / dialer.go / mihomo.go）：
 //     把订阅正文（纯文本 / base64 / Clash / sing-box）解析成可拨号的
 //     model.Dialer，并实现 HTTP/SOCKS5 与 mihomo 内核节点拨号。
-//   - 池层（load.go / pool.go / probe.go / refresh.go / factory.go）：
+//   - 池层（load.go / pool.go / probe.go / refresh.go）：
 //     装载订阅、健康探测、冷却与定时刷新，并按策略挑节点。
 //
 // 两层共享同一个包，便于复用 model.Dialer；本包只依赖 model 与标准库，
@@ -19,12 +19,6 @@ import (
 
 	"github.com/zhuweiyou/freellm/internal/model"
 )
-
-// StatsStore 是节点池需要的统计读写子集。
-type StatsStore interface {
-	Get(key string) int64
-	Add(key string, n int64)
-}
 
 // Logger 是输出运行日志的最小依赖。
 type Logger interface {
@@ -65,7 +59,6 @@ type nodeState struct {
 type Pool struct {
 	urls   []string
 	client *http.Client
-	store  StatsStore
 	logger Logger
 
 	loadMu  sync.Mutex
@@ -81,7 +74,7 @@ type Pool struct {
 	probeOnce      sync.Once
 	probeReady     chan struct{}
 	probeReadyOnce sync.Once
-	probeTargets   []ProbeTarget
+	probeTargets   []model.ProbeTarget
 	probeRunMu     sync.Mutex
 	firstWait      time.Duration
 	skipProbe      bool
@@ -100,10 +93,13 @@ type Pool struct {
 	states   map[string]*nodeState
 	// groups 记录每个节点来自哪个订阅（展示用，按订阅分组）。
 	groups map[string]string
+	// totals is the lifetime call count per node key (process lifetime).
+	totals map[string]int64
 }
 
 // New 只保存订阅地址、健康检查/刷新间隔、策略与统计存储，不做任何网络请求。
-func New(urls []string, healthInterval, refreshInterval time.Duration, strategy model.Strategy, store StatsStore, logger Logger) *Pool {
+func New(urls []string, healthInterval, refreshInterval time.Duration, strategy model.Strategy, logger Logger) *Pool {
+	strategy = model.ParseStrategy(string(strategy))
 	if logger == nil {
 		logger = nopLogger{}
 	}
@@ -111,15 +107,15 @@ func New(urls []string, healthInterval, refreshInterval time.Duration, strategy 
 	return &Pool{
 		urls:           append([]string(nil), urls...),
 		client:         &http.Client{Timeout: 30 * time.Second},
-		store:          store,
 		logger:         logger,
 		cooling:        make(map[string]time.Time),
 		states:         make(map[string]*nodeState),
 		groups:         make(map[string]string),
+		totals:         make(map[string]int64),
 		firstWait:      probeWait,
 		healthInterval: healthInterval,
 		refreshEvery:   refreshInterval,
-		strategy:       strategy, // 已由调用方（factory）用 model.ParseStrategy 归一化
+		strategy:       strategy,
 		retry:          3,
 		stop:           make(chan struct{}),
 		baseCtx:        baseCtx,
@@ -168,7 +164,7 @@ func (p *Pool) Take(ctx context.Context) (model.Dialer, error) {
 	}
 	now := time.Now()
 
-	if p.strategy == model.StrategySticky {
+	if p.strategy == model.StrategyFillFirst {
 		if p.current != nil {
 			if p.usableLocked(p.current, now) {
 				return p.current, nil
@@ -181,7 +177,7 @@ func (p *Pool) Take(ctx context.Context) (model.Dialer, error) {
 	if e == nil {
 		return nil, ErrEmpty
 	}
-	if p.strategy == model.StrategySticky {
+	if p.strategy == model.StrategyFillFirst {
 		p.current = e
 	}
 	return e, nil
@@ -201,8 +197,8 @@ func (p *Pool) RecordCall(e model.Dialer) {
 		p.states[key] = st
 	}
 	st.sessionCalls++
+	p.totals[key]++
 	p.mu.Unlock()
-	p.store.Add(key, 1)
 }
 
 func (p *Pool) usableLocked(e model.Dialer, now time.Time) bool {
@@ -269,17 +265,17 @@ func (p *Pool) Report(e model.Dialer, status int) {
 		st = &nodeState{}
 		p.states[key] = st
 	}
-	switch model.ClassifyStatus(status) {
-	case model.StatusSuccess:
+	switch classifyStatus(status) {
+	case statusSuccess:
 		st.healthy = true
 		st.known = true
 		delete(p.cooling, key)
-	case model.StatusQuotaExhausted:
+	case statusQuotaExhausted:
 		p.coolLocked(key, quotaCooldown)
 		if p.current != nil && p.current.Key() == key {
 			p.current = nil
 		}
-	case model.StatusServerError:
+	case statusServerError:
 		st.healthy = false
 		st.known = true
 		p.coolLocked(key, failureCooldown)
@@ -331,7 +327,7 @@ func (p *Pool) Stats() (total, healthy, coolingCount, unknown int) {
 }
 
 // Strategy 返回当前的节点选择策略（对外用规范写法 fill-first / round-robin）。
-func (p *Pool) Strategy() string { return p.strategy.ConfigValue() }
+func (p *Pool) Strategy() string { return p.strategy.String() }
 
 // Nodes 返回节点列表；state 支持 healthy（默认）、unhealthy、cooling、all。
 func (p *Pool) Nodes(state string) []model.NodeInfo {
@@ -341,7 +337,7 @@ func (p *Pool) Nodes(state string) []model.NodeInfo {
 	out := make([]model.NodeInfo, 0, len(p.entries))
 	for _, e := range p.entries {
 		st := p.states[e.Key()]
-		info := model.NodeInfo{Label: e.Label(), Group: p.groups[e.Key()], TotalCalls: p.store.Get(e.Key())}
+		info := model.NodeInfo{Label: e.Label(), Group: p.groups[e.Key()], TotalCalls: p.totals[e.Key()]}
 		if kinded, ok := e.(interface{ Kind() string }); ok {
 			info.Kind = kinded.Kind()
 		}

@@ -1,50 +1,60 @@
 package catalog
 
-import "testing"
+import (
+	"testing"
 
-func TestEntryFromRaw(t *testing.T) {
-	raw := map[string]any{
-		"id":             "meta-model",
-		"context_window": float64(1000000),
-		"max_input":      float64(900000),
-		"max_output":     float64(128000),
-		"metadata": map[string]any{
-			"reasoning":        true,
-			"tool_call":        true,
-			"input_modalities": []any{"text", "image"},
-		},
-		"reasoning_efforts": []any{"low", "high", "max"},
+	"github.com/zhuweiyou/freellm/internal/model"
+)
+
+func TestOpenAIRows(t *testing.T) {
+	rows := OpenAIRows([]model.ModelInfo{{
+		ID:               "meta-model",
+		Name:             "Meta Model",
+		OwnedBy:          "test",
+		ContextWindow:    1000000,
+		MaxInput:         900000,
+		MaxOutput:        128000,
+		InputModalities:  []string{"text", "image"},
+		Reasoning:        true,
+		ToolCall:         true,
+		StructuredOutput: true,
+		ReasoningEfforts: []string{"low", "high"},
+	}})
+	if len(rows) != 1 {
+		t.Fatalf("rows=%d", len(rows))
 	}
-	e := EntryFromRaw(raw)
-	limit := e["limit"].(map[string]any)
-	if limit["context"].(int) != 1000000 || limit["input"].(int) != 900000 || limit["output"].(int) != 128000 {
-		t.Errorf("limit wrong: %v", limit)
+	row := rows[0]
+	if row["context_window"] != 1000000 || row["max_output"] != 128000 {
+		t.Errorf("row limits wrong: %v", row)
 	}
-	caps := e["capabilities"].(map[string]any)
-	if caps["reasoning"] != true {
-		t.Errorf("reasoning not detected")
+	metadata := row["metadata"].(map[string]any)
+	if metadata["reasoning"] != true || metadata["input_modalities"] == nil {
+		t.Errorf("metadata wrong: %v", metadata)
 	}
-	input := caps["input"].(map[string]any)
-	if input["image"] != true {
-		t.Errorf("image modality not detected")
-	}
-	variants, ok := e["variants"].(map[string]any)
-	if !ok || len(variants) != 3 {
-		t.Errorf("variants wrong: %v", e["variants"])
+	if len(row["reasoning_efforts"].([]any)) != 2 {
+		t.Errorf("reasoning efforts wrong: %v", row["reasoning_efforts"])
 	}
 }
 
-func TestTableRowsDedupes(t *testing.T) {
-	rows := []any{
-		map[string]any{"id": "beam-free"},
-		map[string]any{"id": "beam-free"},
-		map[string]any{"id": ""},
-	}
-	table := TableRows(rows)
+func TestMagpieRows(t *testing.T) {
+	table := MagpieRows([]model.ModelInfo{
+		{ID: "beam-free", ContextWindow: 1000000, MaxInput: 900000, MaxOutput: 128000, Reasoning: true, ToolCall: true, ReasoningEfforts: []string{"low", "high", "max"}},
+		{ID: "beam-free"},
+		{ID: ""},
+	})
 	if len(table) != 1 {
-		t.Fatalf("expected 1 model (deduped, empty skipped), got %d", len(table))
+		t.Fatalf("expected 1 model, got %d", len(table))
 	}
-	if _, ok := table["beam-free"]; !ok {
-		t.Errorf("missing beam-free")
+	entry, ok := table["beam-free"].(map[string]any)
+	if !ok {
+		t.Fatal("missing beam-free")
+	}
+	limit := entry["limit"].(map[string]any)
+	if limit["context"].(int) != 1000000 || limit["input"].(int) != 900000 || limit["output"].(int) != 128000 {
+		t.Errorf("limit wrong: %v", limit)
+	}
+	variants := entry["variants"].(map[string]any)
+	if len(variants) != 3 {
+		t.Errorf("variants wrong: %v", variants)
 	}
 }

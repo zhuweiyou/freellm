@@ -3,7 +3,9 @@ module github.com/zhuweiyou/freellm
 go 1.27
 
 require (
+	github.com/BurntSushi/toml v1.6.0
 	github.com/go-chi/chi/v5 v5.5.0
+	github.com/google/uuid v1.6.0
 	github.com/metacubex/mihomo v1.19.33
 	gopkg.in/yaml.v3 v3.0.1
 	opencode2api v0.0.0

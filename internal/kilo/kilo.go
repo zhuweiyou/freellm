@@ -1,36 +1,23 @@
 // Package kilo is a lightweight OpenAI-compatible gateway that proxies the
-// Kilo AI Gateway (ai-gateway.kilo.ai) through a freellm node pool.
-//
-// It reproduces the request/response shaping of zhuweiyou/kilo2api so that a
-// magpie/OpenCode client sees the same wire format whether it uses the
-// freellm-opencode channel or the freellm-kilo channel:
-//
-//   - anonymous free tier: Authorization: Bearer anonymous + Kilo client headers
-//   - request shaping: messages[].reasoning_content -> reasoning, stream_options
-//   - non-stream SSE aggregation and reasoning -> reasoning_content mirroring
-//   - model list filtered to the free tier, ids passed through unchanged
-//
-// Model ids are exposed to clients exactly as the upstream returns them
-// (including ids that contain "/", e.g. kilo-auto/free); no prefix or slash
-// rewriting is applied. Chat requests are forwarded with the id unchanged.
+// Kilo AI Gateway (ai-gateway.kilo.ai) through an injected HTTP client.
 package kilo
 
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"strings"
-	"sync"
-	"time"
 
-	"github.com/zhuweiyou/freellm/internal/opencode"
-	"github.com/zhuweiyou/freellm/internal/proxypool"
+	"github.com/go-chi/chi/v5"
+
+	"github.com/zhuweiyou/freellm/internal/catalog"
+	"github.com/zhuweiyou/freellm/internal/config"
+	"github.com/zhuweiyou/freellm/internal/httpx"
+	"github.com/zhuweiyou/freellm/internal/model"
+	"github.com/zhuweiyou/freellm/internal/randid"
 )
 
 const (
@@ -38,52 +25,66 @@ const (
 	userAgent      = "opencode-kilo-provider/7.0.0"
 	editorName     = "Kilo CLI 7.0.0"
 	chatPath       = "/chat/completions"
-	modelsPath     = "/models"
-
-	modelCacheTTL = 10 * time.Minute
-	maxBodyBytes  = 32 << 20
+	maxBodyBytes   = 32 << 20
 )
 
-// Gateway implements http.Handler for the Kilo channel.
+// Gateway implements the kilo channel HTTP surface.
 type Gateway struct {
 	baseURL   string
 	client    *http.Client
 	logger    *slog.Logger
 	machineID string
-
-	mu          sync.Mutex
-	models      []ModelInfo
-	aliasToReal map[string]string
-	fetchedAt   time.Time
 }
 
-// New builds a Kilo gateway that dials every upstream request through pool.
-func New(baseURL string, pool *proxypool.Pool, connectTimeout time.Duration, logger *slog.Logger) *Gateway {
+// New builds a Kilo gateway with an externally constructed HTTP client.
+func New(baseURL string, client *http.Client, logger *slog.Logger) *Gateway {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	regular, _ := opencode.NewClients(pool, connectTimeout)
 	return &Gateway{
-		baseURL:     strings.TrimRight(strings.TrimSpace(baseURL), "/"),
-		client:      regular,
-		logger:      logger,
-		machineID:   randomHex(16),
-		aliasToReal: map[string]string{},
+		baseURL:   strings.TrimRight(strings.TrimSpace(baseURL), "/"),
+		client:    client,
+		logger:    logger,
+		machineID: randid.RandomHex(16),
 	}
 }
 
-// ServeHTTP routes the OpenAI-compatible surface used by magpie.
-func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	switch r.URL.Path {
-	case "/healthz", "/health":
-		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "channel": "kilo"})
-	case "/v1/models", "/models":
-		g.handleModels(w, r)
-	case "/v1/chat/completions", "/chat/completions":
-		g.handleChat(w, r)
-	default:
-		writeError(w, http.StatusNotFound, "not found", "not_found")
+// Name identifies the channel in the gateway.
+func (g *Gateway) Name() string { return config.ChannelKilo }
+
+// Models returns the built-in Kilo free-model catalog.
+func (g *Gateway) Models(context.Context) []model.ModelInfo {
+	out := make([]model.ModelInfo, 0, len(builtinModels))
+	for _, item := range builtinModels {
+		if !item.Free {
+			continue
+		}
+		if item.OwnedBy == "" {
+			item.OwnedBy = config.ChannelKilo
+		}
+		item.ToolCall = true
+		item.Reasoning = hasReasoning(item.SupportedParameters)
+		out = append(out, item)
 	}
+	return out
+}
+
+func hasReasoning(parameters []string) bool {
+	for _, parameter := range parameters {
+		lower := strings.ToLower(parameter)
+		if lower == "reasoning" || strings.HasPrefix(lower, "reasoning") || lower == "include_reasoning" {
+			return true
+		}
+	}
+	return false
+}
+
+// Handler returns the channel's chi router.
+func (g *Gateway) Handler() http.Handler {
+	router := chi.NewRouter()
+	router.Get("/v1/models", g.handleModels)
+	router.Post("/v1/chat/completions", g.handleChat)
+	return router
 }
 
 func (g *Gateway) headers() map[string]string {
@@ -96,120 +97,50 @@ func (g *Gateway) headers() map[string]string {
 		"x-title":               "Kilo Code",
 		"x-kilocode-editorname": editorName,
 		"x-kilocode-machineid":  g.machineID,
-		"x-kilocode-taskid":     uuidV4(),
-		"x-kilocode-projectid":  randomHex(20),
+		"x-kilocode-taskid":     randid.UUIDv4(),
+		"x-kilocode-projectid":  randid.RandomHex(20),
 	}
 }
 
 func (g *Gateway) handleModels(w http.ResponseWriter, r *http.Request) {
-	data, err := g.Models(r.Context())
-	if err != nil {
-		writeError(w, http.StatusBadGateway, "upstream error: "+err.Error(), "upstream_error")
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"object": "list", "data": data})
-}
-
-// Models returns the free-model rows for the kilo channel as OpenAI-style model
-// objects with the ids exactly as the upstream returns them. It is used both by
-// the kilo handler and by the merged server that concatenates channel catalogs.
-func (g *Gateway) Models(ctx context.Context) ([]map[string]any, error) {
-	list, err := g.modelList(ctx, false)
-	if err != nil {
-		return nil, err
-	}
-	data := make([]map[string]any, 0, len(list))
-	for _, m := range list {
-		if !m.free {
-			continue
-		}
-		data = append(data, map[string]any{
-			"id":             m.ID,
-			"object":         "model",
-			"created":        m.Created,
-			"owned_by":       "kilo",
-			"name":           m.displayName(),
-			"context_window": m.ContextLength,
-			"max_output":     m.MaxCompletionTokens,
-			"modalities":     m.InputModalities,
-			"metadata": map[string]any{
-				"context_window":   m.ContextLength,
-				"max_output":       m.MaxCompletionTokens,
-				"input_modalities": m.InputModalities,
-				"reasoning":        m.hasReasoning(),
-				"tool_call":        true,
-			},
-			"supported_parameters": m.SupportedParameters,
-		})
-	}
-	return data, nil
-}
-
-// HasModel reports whether id belongs to the kilo channel (public alias or real
-// upstream id). Unknown ids trigger one catalog refresh before returning false.
-func (g *Gateway) HasModel(ctx context.Context, id string) bool {
-	if g.lookupModel(id) {
-		return true
-	}
-	if _, err := g.modelList(ctx, true); err == nil {
-		return g.lookupModel(id)
-	}
-	return false
-}
-
-func (g *Gateway) lookupModel(id string) bool {
-	g.mu.Lock()
-	_, aliasHit := g.aliasToReal[id]
-	models := append([]ModelInfo(nil), g.models...)
-	g.mu.Unlock()
-	if aliasHit {
-		return true
-	}
-	for _, m := range models {
-		if m.ID == id {
-			return true
-		}
-	}
-	return false
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"object": "list",
+		"data":   catalog.OpenAIRows(g.Models(r.Context())),
+	})
 }
 
 func (g *Gateway) handleChat(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeError(w, http.StatusMethodNotAllowed, "method not allowed", "method_not_allowed")
-		return
-	}
 	raw, err := io.ReadAll(io.LimitReader(r.Body, maxBodyBytes+1))
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "cannot read body", "invalid_request")
+		httpx.WriteError(w, http.StatusBadRequest, "cannot read body", "invalid_request")
 		return
 	}
 	if len(raw) > maxBodyBytes {
-		writeError(w, http.StatusRequestEntityTooLarge, "request body too large", "payload_too_large")
+		httpx.WriteError(w, http.StatusRequestEntityTooLarge, "request body too large", "payload_too_large")
 		return
 	}
 
 	var payload map[string]any
 	if err := json.Unmarshal(raw, &payload); err != nil {
-		writeError(w, http.StatusBadRequest, "Invalid JSON body", "invalid_json")
+		httpx.WriteError(w, http.StatusBadRequest, "Invalid JSON body", "invalid_json")
 		return
 	}
-	model, _ := payload["model"].(string)
-	if strings.TrimSpace(model) == "" {
-		writeError(w, http.StatusBadRequest, "model is required", "invalid_request")
+	modelID, _ := payload["model"].(string)
+	if strings.TrimSpace(modelID) == "" {
+		httpx.WriteError(w, http.StatusBadRequest, "model is required", "invalid_request")
 		return
 	}
-	realModel := g.resolveModel(r.Context(), model)
-	shaped := buildPayload(payload, realModel)
+	shaped := buildPayload(payload, modelID)
 
 	body, err := json.Marshal(shaped)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request", "invalid_request")
+		httpx.WriteError(w, http.StatusBadRequest, "invalid request", "invalid_request")
 		return
 	}
 
 	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, g.baseURL+chatPath, bytes.NewReader(body))
 	if err != nil {
-		writeError(w, http.StatusBadGateway, "Upstream error: "+err.Error(), "upstream_error")
+		httpx.WriteError(w, http.StatusBadGateway, "Upstream error: "+err.Error(), "upstream_error")
 		return
 	}
 	for k, v := range g.headers() {
@@ -218,14 +149,14 @@ func (g *Gateway) handleChat(w http.ResponseWriter, r *http.Request) {
 
 	resp, err := g.client.Do(req)
 	if err != nil {
-		writeError(w, http.StatusBadGateway, "Upstream error: "+err.Error(), "upstream_error")
+		httpx.WriteError(w, http.StatusBadGateway, "Upstream error: "+err.Error(), "upstream_error")
 		return
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-		writeJSON(w, resp.StatusCode, upstreamErrorBody(resp.StatusCode, string(errBody)))
+		httpx.WriteJSON(w, resp.StatusCode, upstreamErrorBody(resp.StatusCode, string(errBody)))
 		return
 	}
 
@@ -272,94 +203,11 @@ func (g *Gateway) nonStream(w http.ResponseWriter, resp *http.Response) {
 	if strings.Contains(resp.Header.Get("content-type"), "text/event-stream") {
 		collector := newSSECollector()
 		collector.feedText(string(data))
-		writeJSON(w, http.StatusOK, collector.intoValue())
+		httpx.WriteJSON(w, http.StatusOK, collector.intoValue())
 		return
 	}
 	out := decorateJSON(data)
 	w.Header().Set("content-type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(out)
-}
-
-// modelList returns the local built-in Kilo catalog. It never contacts the
-// upstream: the catalog is the embedded snapshot, parsed once and cached.
-func (g *Gateway) modelList(ctx context.Context, force bool) ([]ModelInfo, error) {
-	g.mu.Lock()
-	if len(g.models) > 0 {
-		list := g.models
-		g.mu.Unlock()
-		return list, nil
-	}
-	g.mu.Unlock()
-
-	parsed := builtinModels
-	alias := make(map[string]string, len(parsed))
-	for _, m := range parsed {
-		alias[m.ID] = m.ID
-	}
-	g.mu.Lock()
-	if len(g.models) == 0 {
-		g.models = parsed
-		g.aliasToReal = alias
-		g.fetchedAt = time.Now()
-	}
-	list := g.models
-	g.mu.Unlock()
-	return list, nil
-}
-
-// resolveModel returns the upstream model id for a client request. Ids are
-// passed through unchanged: the catalog exposes the real upstream ids, so no
-// translation is performed. The alias table stays as an identity safety net.
-func (g *Gateway) resolveModel(ctx context.Context, id string) string {
-	g.mu.Lock()
-	real, ok := g.aliasToReal[id]
-	g.mu.Unlock()
-	if ok {
-		return real
-	}
-	if strings.Contains(id, "/") {
-		return id
-	}
-	if _, err := g.modelList(ctx, true); err == nil {
-		g.mu.Lock()
-		real, ok = g.aliasToReal[id]
-		g.mu.Unlock()
-		if ok {
-			return real
-		}
-	}
-	return id
-}
-
-func writeJSON(w http.ResponseWriter, status int, value any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(value)
-}
-
-func writeError(w http.ResponseWriter, status int, message, code string) {
-	writeJSON(w, status, map[string]any{
-		"error": map[string]any{
-			"message": message,
-			"type":    "invalid_request_error",
-			"code":    code,
-		},
-	})
-}
-
-func randomHex(n int) string {
-	buf := make([]byte, n)
-	if _, err := rand.Read(buf); err != nil {
-		return strings.Repeat("0", n*2)
-	}
-	return hex.EncodeToString(buf)
-}
-
-func uuidV4() string {
-	buf := make([]byte, 16)
-	_, _ = rand.Read(buf)
-	buf[6] = (buf[6] & 0x0f) | 0x40
-	buf[8] = (buf[8] & 0x3f) | 0x80
-	return fmt.Sprintf("%x-%x-%x-%x-%x", buf[0:4], buf[4:6], buf[6:8], buf[8:10], buf[10:16])
 }

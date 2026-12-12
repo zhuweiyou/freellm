@@ -2,12 +2,12 @@
 package config
 
 import (
-	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
+	"time"
+
+	"github.com/BurntSushi/toml"
 
 	"github.com/zhuweiyou/freellm/internal/model"
 )
@@ -36,62 +36,67 @@ var AllChannels = []string{ChannelOpencode, ChannelKilo}
 // request is routed by model. The magpie sidecar sets Channels programmatically
 // to host a single-channel instance per provider.
 type Config struct {
-	Listen             string   `json:"listen"`
-	ServerKeys         []string `json:"server_keys"`
-	Subscriptions      []string `json:"subscriptions"`
-	Strategy           string   `json:"strategy"`
-	Retry              int      `json:"retry"`
-	HealthIntervalSec  int      `json:"health_interval_sec"`
-	RefreshIntervalSec int      `json:"refresh_interval_sec"`
-	ConnectTimeoutMS   int      `json:"connect_timeout_ms"`
-	UpstreamAnonymous  string   `json:"upstream_anonymous,omitempty"`
-	UpstreamKilo       string   `json:"upstream_kilo,omitempty"`
-	LogLevel           string   `json:"log_level"`
+	Listen                      string         `toml:"listen"`
+	ServerKeys                  []string       `toml:"server_keys"`
+	Subscriptions               []string       `toml:"subscriptions"`
+	Strategy                    model.Strategy `toml:"strategy"`
+	Retry                       int            `toml:"retry"`
+	HealthCheckInterval         time.Duration  `toml:"health_check_interval"`
+	SubscriptionRefreshInterval time.Duration  `toml:"subscription_refresh_interval"`
+	ConnectTimeout              time.Duration  `toml:"connect_timeout"`
+	UpstreamOpencode            string         `toml:"upstream_opencode,omitempty"`
+	UpstreamKilo                string         `toml:"upstream_kilo,omitempty"`
+	LogLevel                    string         `toml:"log_level"`
 
 	// Channels restricts which channels this gateway mounts. Empty (or omitted)
 	// means all channels. A server sets it from the config file, e.g.
-	// "channels": ["opencode"] or ["kilo"]; the magpie sidecar also sets it
+	// channels = ["opencode"] or ["kilo"]; the magpie sidecar also sets it
 	// programmatically to a single channel per provider instance.
-	Channels []string `json:"channels,omitempty"`
+	Channels []string `toml:"channels,omitempty"`
 }
 
 // Default returns a configuration with the documented defaults.
 func Default() Config {
 	return Config{
-		Listen:             "127.0.0.1:8090",
-		Strategy:           "fill-first",
-		Retry:              3,
-		HealthIntervalSec:  600,
-		RefreshIntervalSec: 1800,
-		ConnectTimeoutMS:   60000,
-		UpstreamAnonymous:  DefaultOpencodeBaseURL,
-		UpstreamKilo:       DefaultKiloBaseURL,
-		LogLevel:           "info",
+		Listen:                      "127.0.0.1:8090",
+		Strategy:                    model.StrategyFillFirst,
+		Retry:                       3,
+		HealthCheckInterval:         10 * time.Minute,
+		SubscriptionRefreshInterval: 30 * time.Minute,
+		ConnectTimeout:              60 * time.Second,
+		UpstreamOpencode:            DefaultOpencodeBaseURL,
+		UpstreamKilo:                DefaultKiloBaseURL,
+		LogLevel:                    "info",
 	}
 }
 
-// ParseChannel normalizes a channel value; unknown values fall back to opencode.
-func ParseChannel(value string) string {
-	if strings.EqualFold(strings.TrimSpace(value), ChannelKilo) {
-		return ChannelKilo
+// ParseChannel maps a configured channel name to its canonical constant.
+func ParseChannel(value string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case ChannelOpencode:
+		return ChannelOpencode, true
+	case ChannelKilo:
+		return ChannelKilo, true
+	default:
+		return "", false
 	}
-	return ChannelOpencode
 }
 
-// Load reads and normalizes a JSON configuration file.
+// NormalizeStrategy canonicalizes the strategy values accepted by config.
+func NormalizeStrategy(value model.Strategy) model.Strategy {
+	return model.ParseStrategy(string(value))
+}
+
+// Load reads and normalizes a TOML configuration file. Unknown keys are
+// rejected so a typo does not silently change the running configuration.
 func Load(path string) (Config, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return Config{}, fmt.Errorf("read %s: %w", path, err)
-	}
 	cfg := Default()
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&cfg); err != nil {
+	metadata, err := toml.DecodeFile(path, &cfg)
+	if err != nil {
 		return Config{}, fmt.Errorf("parse %s: %w", path, err)
 	}
-	if decoder.More() {
-		return Config{}, errors.New("configuration contains trailing data")
+	if undecoded := metadata.Undecoded(); len(undecoded) > 0 {
+		return Config{}, fmt.Errorf("parse %s: unknown keys: %s", path, undecoded)
 	}
 	return Normalize(cfg)
 }
@@ -115,31 +120,26 @@ func Normalize(cfg Config) (Config, error) {
 	if len(cfg.Subscriptions) == 0 {
 		return Config{}, errors.New("subscriptions must contain at least one subscription URL or file:// path")
 	}
-	switch model.ParseStrategy(cfg.Strategy) {
-	case model.StrategyRoundRobin:
-		cfg.Strategy = model.ConfigStrategyRoundRobin
-	default:
-		cfg.Strategy = model.ConfigStrategyFillFirst
-	}
+	cfg.Strategy = NormalizeStrategy(cfg.Strategy)
 	if cfg.Retry < 1 {
 		cfg.Retry = defaults.Retry
 	}
 	if cfg.Retry > 20 {
 		cfg.Retry = 20
 	}
-	if cfg.HealthIntervalSec < 0 {
-		cfg.HealthIntervalSec = 0
+	if cfg.HealthCheckInterval < 0 {
+		cfg.HealthCheckInterval = 0
 	}
-	if cfg.RefreshIntervalSec < 0 {
-		cfg.RefreshIntervalSec = 0
+	if cfg.SubscriptionRefreshInterval < 0 {
+		cfg.SubscriptionRefreshInterval = 0
 	}
-	if cfg.ConnectTimeoutMS < 1000 {
-		cfg.ConnectTimeoutMS = defaults.ConnectTimeoutMS
+	if cfg.ConnectTimeout < time.Second {
+		cfg.ConnectTimeout = defaults.ConnectTimeout
 	}
-	if strings.TrimSpace(cfg.UpstreamAnonymous) == "" {
-		cfg.UpstreamAnonymous = defaults.UpstreamAnonymous
+	if strings.TrimSpace(cfg.UpstreamOpencode) == "" {
+		cfg.UpstreamOpencode = defaults.UpstreamOpencode
 	}
-	cfg.UpstreamAnonymous = strings.TrimRight(strings.TrimSpace(cfg.UpstreamAnonymous), "/")
+	cfg.UpstreamOpencode = strings.TrimRight(strings.TrimSpace(cfg.UpstreamOpencode), "/")
 	if strings.TrimSpace(cfg.UpstreamKilo) == "" {
 		cfg.UpstreamKilo = defaults.UpstreamKilo
 	}

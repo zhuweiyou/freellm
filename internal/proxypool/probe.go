@@ -169,29 +169,21 @@ func (p *Pool) probeBatch(entries []model.Dialer, initial bool) int {
 	return healthy
 }
 
-// ProbeTarget is one upstream endpoint a node must reach to be considered
-// healthy for the enabled channels.
-type ProbeTarget struct {
-	Addr       string // host:port
-	ServerName string // TLS SNI
-	Insecure   bool
-}
-
 // defaultProbeTargets keeps the historic single-target behavior for callers that
 // never call SetProbeTargets (e.g. unit tests exercising the pool directly).
-var defaultProbeTargets = []ProbeTarget{{Addr: "opencode.ai:443", ServerName: "opencode.ai"}}
+var defaultProbeTargets = []model.ProbeTarget{{Addr: "opencode.ai:443", ServerName: "opencode.ai"}}
 
 // SetProbeTargets sets the upstream endpoints a node must reach to be healthy.
 // The server passes the targets of the channels it mounts, so a kilo-only server
 // only probes the kilo upstream (not opencode). An empty list falls back to the
 // default. Call it before Start so the first probe uses the right targets.
-func (p *Pool) SetProbeTargets(targets []ProbeTarget) {
+func (p *Pool) SetProbeTargets(targets []model.ProbeTarget) {
 	p.mu.Lock()
 	p.probeTargets = targets
 	p.mu.Unlock()
 }
 
-func (p *Pool) targets() []ProbeTarget {
+func (p *Pool) targets() []model.ProbeTarget {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if len(p.probeTargets) == 0 {

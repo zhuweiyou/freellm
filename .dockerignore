@@ -1,6 +1,6 @@
 .git
 **/.git
 bin
-config.json
+config.toml
 .tmp
 *.log

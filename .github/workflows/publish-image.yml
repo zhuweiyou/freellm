@@ -215,24 +215,22 @@ jobs:
             fi
           fi
           echo "Smoke image: $IMAGE"
-          # freellm 启动必须有 config.json；用仓库里最小的本地订阅做冒烟配置。
-          cat > /tmp/freellm-smoke.json <<'EOF'
-          {
-            "listen": "0.0.0.0:8090",
-            "server_keys": ["sk-smoke"],
-            "subscriptions": ["file:///app/testdata/local-clash.yaml"],
-            "strategy": "fill-first",
-            "retry": 1,
-            "health_interval_sec": 0,
-            "refresh_interval_sec": 0,
-            "connect_timeout_ms": 5000,
-            "upstream_anonymous": "https://opencode.ai/inference",
-            "log_level": "info"
-          }
+          # freellm 启动必须有 config.toml；用仓库里最小的本地订阅做冒烟配置。
+          cat > /tmp/freellm-smoke.toml <<'EOF'
+          listen = "0.0.0.0:8090"
+          server_keys = ["sk-smoke"]
+          subscriptions = ["file:///app/testdata/local-clash.yaml"]
+          strategy = "fill-first"
+          retry = 1
+          health_check_interval = "0s"
+          subscription_refresh_interval = "0s"
+          connect_timeout = "5s"
+          upstream_opencode = "https://opencode.ai/inference"
+          log_level = "info"
           EOF
           docker run -d --name "smoke-${{ matrix.arch }}" \
             -p 18090:8090 \
-            -v /tmp/freellm-smoke.json:/app/config.json:ro \
+            -v /tmp/freellm-smoke.toml:/app/config.toml:ro \
             -v "$PWD/testdata:/app/testdata:ro" \
             "$IMAGE"
           ok=0

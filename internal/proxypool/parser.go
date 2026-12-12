@@ -132,12 +132,12 @@ type clashDoc struct {
 
 type singboxDoc struct {
 	Outbounds []struct {
-		Type       string `yaml:"type"`
-		Server     string `yaml:"server"`
-		ServerPort any    `yaml:"server_port"`
-		Username   string `yaml:"username"`
-		Password   string `yaml:"password"`
-	} `yaml:"outbounds"`
+		Type       string `json:"type" yaml:"type"`
+		Server     string `json:"server" yaml:"server"`
+		ServerPort any    `json:"server_port" yaml:"server_port"`
+		Username   string `json:"username" yaml:"username"`
+		Password   string `json:"password" yaml:"password"`
+	} `json:"outbounds" yaml:"outbounds"`
 }
 
 func parseStructured(s string) ([]Entry, bool) {

@@ -1,54 +1,11 @@
 package kilo
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
 )
-
-func TestIsFreeID(t *testing.T) {
-	free := []string{"kilo-auto/free", "openrouter/free", "anything:free", "Foo:Free"}
-	for _, id := range free {
-		if !isFreeID(id) {
-			t.Errorf("%q should be free", id)
-		}
-	}
-	for _, id := range []string{"anthropic/claude", "gpt-4", ""} {
-		if isFreeID(id) {
-			t.Errorf("%q should not be free", id)
-		}
-	}
-}
-
-func TestParseModels(t *testing.T) {
-	body := []byte(`{"data":[
-		{"id":"kilo-auto/free","name":"Kilo Auto","created":1,
-		 "top_provider":{"context_length":256000,"max_completion_tokens":32000},
-		 "architecture":{"input_modalities":["text","image"]},"isFree":true,
-		 "supported_parameters":["reasoning","tools"]},
-		{"id":"paid/model","pricing":{"prompt":"0.1","completion":"0.2"}},
-		{"id":"zero/model:free","pricing":{"prompt":"0","completion":"0"}}
-	]}`)
-	models, err := parseModels(body)
-	if err != nil {
-		t.Fatalf("parseModels: %v", err)
-	}
-	if len(models) != 3 {
-		t.Fatalf("got %d models", len(models))
-	}
-	if !models[0].free || models[0].ContextLength != 256000 || models[0].MaxCompletionTokens != 32000 {
-		t.Errorf("first model parsed wrong: %+v", models[0])
-	}
-	if !models[0].hasReasoning() {
-		t.Errorf("expected reasoning support")
-	}
-	if models[1].free {
-		t.Errorf("paid model marked free")
-	}
-	if !models[2].free {
-		t.Errorf("zero-priced model should be free")
-	}
-}
 
 func TestBuildPayload(t *testing.T) {
 	payload := map[string]any{
@@ -144,5 +101,18 @@ func TestSSECollector(t *testing.T) {
 	}
 	if choice["finish_reason"] != "stop" {
 		t.Errorf("finish reason wrong: %v", choice["finish_reason"])
+	}
+}
+
+func TestGatewayModelsUsesBuiltinCatalog(t *testing.T) {
+	var gateway Gateway
+	models := gateway.Models(context.Background())
+	if len(models) != len(builtinModels) {
+		t.Fatalf("models = %d, want %d", len(models), len(builtinModels))
+	}
+	for _, item := range models {
+		if item.ID == "" || item.OwnedBy != "kilo" || !item.Free {
+			t.Errorf("bad model metadata: %+v", item)
+		}
 	}
 }

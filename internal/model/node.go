@@ -17,7 +17,7 @@ type Dialer interface {
 }
 
 // NodeInfo 是节点在领域层的可见视图（纯实体，不含任何序列化/传输标记）。
-// 对外 JSON 结构由 httpapi 负责，避免传输关注点污染模型。
+// 对外 JSON 结构由 gateway/catalog 负责，避免传输关注点污染模型。
 type NodeInfo struct {
 	Label        string
 	Kind         string

@@ -35,7 +35,7 @@ export function normalizeSubscription(value) {
 
 export function normalizeStrategy(value) {
   const strategy = String(value ?? "").trim().toLowerCase()
-  return strategy === "round-robin" || strategy === "round_robin" || strategy === "rr" ? "round-robin" : "fill-first"
+  return strategy === "round-robin" ? "round-robin" : "fill-first"
 }
 
 // normalizeChannel maps a channel to the value the Go sidecar expects; anything

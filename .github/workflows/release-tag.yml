@@ -1,41 +1,24 @@
 name: Release tag
 
-# 每次 main 上的 Go 代码 / 构建产物相关文件有变更就发一个小版本：
-# 计算 v0.1.<N+1>，给该提交打 tag 并创建 GitHub Release，然后在同一个
-# Release workflow 内直接调用 publish-image.yml 构建版本镜像
-# （0.1.N / 0.1 / latest 指向同一个 digest）。
-#
-# 镜像发布不依赖 tag push 触发，而是由下面的 publish job 直接 workflow_call，
-# 避免「latest 构建和 tag 创建并行，latest 拿到上一个版本」的竞态。
+# 只允许手动触发：在 Actions 页面选择版本升级方式（patch / minor / major），
+# 由 workflow 计算下一个 semver tag、创建 GitHub Release，并发布镜像。
 on:
-  push:
-    branches: [main]
-    # 白名单：只有会影响发布产物的变更才自动发版。Go 源码、模块文件、
-    # 子模块、镜像构建文件（Dockerfile/.dockerignore）算；文档、workflow、
-    # Makefile、testdata、config.example.json 都不算。
-    paths:
-      - "**/*.go"
-      - "!**/*_test.go"
-      - "go.mod"
-      - "go.sum"
-      - "go.work"
-      - "go.work.sum"
-      - "thirdparty/**"
-      - ".gitmodules"
-      - "Dockerfile"
-      - ".dockerignore"
-  workflow_call:
-    inputs:
-      ref:
-        description: Commit to tag (defaults to the pushed commit)
-        type: string
-        default: ""
   workflow_dispatch:
+    inputs:
+      bump:
+        description: Version bump type
+        required: true
+        default: patch
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
 
 permissions:
   contents: write
 
-# 串行发版：两次合并几乎同时到达时，避免都读到同一个 last tag 而撞号。
+# 串行发版，避免两次手动触发同时读取到同一个 tag 而撞号。
 concurrency:
   group: release-tag
   cancel-in-progress: false
@@ -49,7 +32,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.ref || github.sha }}
           submodules: recursive
           persist-credentials: false
       - name: Set up Go
@@ -75,20 +57,22 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.ref || github.sha }}
           fetch-depth: 0
-          # tag 推送用当前仓库的 GITHUB_TOKEN 即可（workflow 已声明 contents: write）
           token: ${{ github.token }}
 
       - name: Resolve target version
         id: version
-        # 幂等：HEAD 若已带 v0.1.N tag（重跑 / 同一提交多次触发），就沿用该版本，
-        # 不再 +1；否则取现有最大 v0.1.N 再加一（首个版本 v0.1.1）。
+        env:
+          BUMP: ${{ inputs.bump }}
+        # 幂等：HEAD 若已带 vX.Y.Z tag，就沿用该版本；否则取最大的 vX.Y.Z tag
+        # 作为基线，并按 patch / minor / major 计算下一个版本。
         run: |
+          set -euo pipefail
           git fetch --tags --force
+
           EXISTING=$(git describe --tags --exact-match HEAD 2>/dev/null || true)
-          if echo "$EXISTING" | grep -qE '^v0\.1\.[0-9]+$'; then
-            LAST=$(git tag -l 'v0.1.*' --sort=-v:refname | head -n1)
+          if [[ "$EXISTING" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            LAST=$(git tag -l 'v[0-9]*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n1 || true)
             {
               echo "already=true"
               echo "version=$EXISTING"
@@ -99,16 +83,44 @@ jobs:
               fi
             } >> "$GITHUB_OUTPUT"
             echo "HEAD already tagged $EXISTING"
-          else
-            LAST=$(git tag -l 'v0.1.*' --sort=-v:refname | head -n1)
-            if [ -z "$LAST" ]; then NEXT=1; else N=${LAST#v0.1.}; NEXT=$((N + 1)); fi
-            {
-              echo "already=false"
-              echo "is_latest=true"
-              echo "version=v0.1.$NEXT"
-            } >> "$GITHUB_OUTPUT"
-            echo "Releasing v0.1.$NEXT (previous: ${LAST:-none})"
+            exit 0
           fi
+
+          LAST=$(git tag -l 'v[0-9]*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n1 || true)
+          if [ -z "$LAST" ]; then
+            MAJOR=0
+            MINOR=1
+            PATCH=0
+          else
+            IFS=. read -r MAJOR MINOR PATCH <<< "${LAST#v}"
+          fi
+
+          case "$BUMP" in
+            patch)
+              PATCH=$((PATCH + 1))
+              ;;
+            minor)
+              MINOR=$((MINOR + 1))
+              PATCH=0
+              ;;
+            major)
+              MAJOR=$((MAJOR + 1))
+              MINOR=0
+              PATCH=0
+              ;;
+            *)
+              echo "::error::unknown bump type: $BUMP"
+              exit 1
+              ;;
+          esac
+
+          NEXT="v$MAJOR.$MINOR.$PATCH"
+          {
+            echo "already=false"
+            echo "is_latest=true"
+            echo "version=$NEXT"
+          } >> "$GITHUB_OUTPUT"
+          echo "Releasing $NEXT (${BUMP}, previous: ${LAST:-none})"
 
       - name: Tag and push
         if: steps.version.outputs.already == 'false'

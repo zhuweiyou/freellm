@@ -1,4 +1,4 @@
 bin/
-config.json
+config.toml
 .tmp/
 *.log

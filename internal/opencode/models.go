@@ -1,29 +1,10 @@
 package opencode
 
-import "strings"
-
-// builtinModel is one frozen opencode model entry, stored as structured
-// Go data rather than a runtime fetch. EntryFromRaw turns it into the /v1/models
-// row shape. To update, re-fetch the opencode catalog and rewrite this slice
-// (see AGENTS.md section 12).
-type builtinModel struct {
-	ID                 string
-	Name               string
-	ContextWindow      int
-	MaxInput           int
-	MaxOutput          int
-	InputModalities    []string
-	Reasoning          bool
-	ToolCall           bool
-	StructuredOutput   bool
-	ReasoningEfforts   []string
-	NativeProtocol     string
-	SupportedEndpoints []string
-}
+import "github.com/zhuweiyou/freellm/internal/model"
 
 // builtinModels is the frozen opencode free-model catalog (real upstream
 // ids, unchanged).
-var builtinModels = []builtinModel{
+var builtinModels = []model.ModelInfo{
 	{
 		ID:                 "deepseek-v4.1-flash-free",
 		Name:               "deepseek-v4.1-flash-free",
@@ -164,61 +145,4 @@ var builtinModels = []builtinModel{
 		NativeProtocol:     "responses",
 		SupportedEndpoints: []string{"/v1/chat/completions", "/v1/responses", "/v1/messages"},
 	},
-}
-
-// BuiltinModelRows returns the frozen opencode models as generic /v1/models
-// rows (the shape EntryFromRaw consumes). It never contacts the upstream.
-func BuiltinModelRows() []any {
-	rows := make([]any, 0, len(builtinModels))
-	for _, m := range builtinModels {
-		name := m.Name
-		if strings.TrimSpace(name) == "" {
-			name = m.ID
-		}
-		metadata := map[string]any{
-			"context_window":    m.ContextWindow,
-			"output_modalities": []any{"text"},
-			"reasoning":         m.Reasoning,
-			"tool_call":         m.ToolCall,
-		}
-		if len(m.InputModalities) > 0 {
-			metadata["input_modalities"] = toAny(m.InputModalities)
-		}
-		if m.MaxInput > 0 {
-			metadata["max_input"] = m.MaxInput
-		}
-		if m.StructuredOutput {
-			metadata["structured_output"] = true
-		}
-		row := map[string]any{
-			"id":                  m.ID,
-			"object":              "model",
-			"owned_by":            "opencode",
-			"name":                name,
-			"context_length":      m.ContextWindow,
-			"context_window":      m.ContextWindow,
-			"max_output":          m.MaxOutput,
-			"metadata":            metadata,
-			"reasoning":           m.Reasoning,
-			"reasoning_efforts":   toAny(m.ReasoningEfforts),
-			"supports_reasoning":  m.Reasoning,
-			"tool_call":           m.ToolCall,
-			"structured_output":   m.StructuredOutput,
-			"native_protocol":     m.NativeProtocol,
-			"supported_endpoints": toAny(m.SupportedEndpoints),
-		}
-		if m.MaxInput > 0 {
-			row["max_input"] = m.MaxInput
-		}
-		rows = append(rows, row)
-	}
-	return rows
-}
-
-func toAny(values []string) []any {
-	out := make([]any, len(values))
-	for i, v := range values {
-		out[i] = v
-	}
-	return out
 }

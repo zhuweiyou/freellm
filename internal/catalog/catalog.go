@@ -1,72 +1,109 @@
-// Package catalog shapes model listings.
-//
-// Model data lives in models.go as structured Go values (builtinOpencodeModels),
-// captured once from the opencode catalog. Nothing is fetched from the upstream
-// when listing models; update models.go and rebuild when the catalog changes.
-// This package converts those OpenAI-shaped rows into the magpie model shape the
-// plugin needs, so the plugin stays a thin fetch.
+// Package catalog renders typed channel models as OpenAI /v1/models rows and
+// the magpie model table. It is pure conversion: no business state.
 package catalog
 
 import (
 	"strings"
+
+	"github.com/zhuweiyou/freellm/internal/model"
 )
 
-// TableRows converts OpenAI /v1/models data rows into the magpie model table,
-// skipping empty and duplicate ids.
-func TableRows(rows []any) map[string]any {
-	out := make(map[string]any, len(rows))
-	for _, raw := range rows {
-		object, ok := raw.(map[string]any)
-		if !ok {
+// OpenAIRows renders typed channel models as OpenAI /v1/models rows. This is
+// the only place that knows the wire shape for model listings.
+func OpenAIRows(models []model.ModelInfo) []map[string]any {
+	rows := make([]map[string]any, 0, len(models))
+	for _, m := range models {
+		name := m.Name
+		if strings.TrimSpace(name) == "" {
+			name = m.ID
+		}
+		outputModalities := m.OutputModalities
+		if len(outputModalities) == 0 {
+			outputModalities = []string{"text"}
+		}
+		metadata := map[string]any{
+			"context_window":    m.ContextWindow,
+			"output_modalities": toAny(outputModalities),
+			"reasoning":         m.Reasoning,
+			"tool_call":         m.ToolCall,
+		}
+		if len(m.InputModalities) > 0 {
+			metadata["input_modalities"] = toAny(m.InputModalities)
+		}
+		if m.MaxInput > 0 {
+			metadata["max_input"] = m.MaxInput
+		}
+		if m.StructuredOutput {
+			metadata["structured_output"] = true
+		}
+
+		row := map[string]any{
+			"id":                 m.ID,
+			"object":             "model",
+			"created":            m.Created,
+			"owned_by":           m.OwnedBy,
+			"name":               name,
+			"context_length":     m.ContextWindow,
+			"context_window":     m.ContextWindow,
+			"max_output":         m.MaxOutput,
+			"metadata":           metadata,
+			"reasoning":          m.Reasoning,
+			"supports_reasoning": m.Reasoning,
+			"tool_call":          m.ToolCall,
+			"structured_output":  m.StructuredOutput,
+		}
+		if m.MaxInput > 0 {
+			row["max_input"] = m.MaxInput
+		}
+		if len(m.InputModalities) > 0 {
+			row["modalities"] = toAny(m.InputModalities)
+		}
+		if len(m.ReasoningEfforts) > 0 {
+			row["reasoning_efforts"] = toAny(m.ReasoningEfforts)
+		}
+		if m.NativeProtocol != "" {
+			row["native_protocol"] = m.NativeProtocol
+		}
+		if len(m.SupportedEndpoints) > 0 {
+			row["supported_endpoints"] = toAny(m.SupportedEndpoints)
+		}
+		if len(m.SupportedParameters) > 0 {
+			row["supported_parameters"] = toAny(m.SupportedParameters)
+		}
+		rows = append(rows, row)
+	}
+	return rows
+}
+
+// MagpieRows converts typed channel models into the magpie model table.
+func MagpieRows(models []model.ModelInfo) map[string]any {
+	out := make(map[string]any, len(models))
+	for _, m := range models {
+		if m.ID == "" {
 			continue
 		}
-		id, _ := object["id"].(string)
-		if id == "" {
+		if _, exists := out[m.ID]; exists {
 			continue
 		}
-		if _, exists := out[id]; exists {
-			continue
-		}
-		out[id] = EntryFromRaw(object)
+		out[m.ID] = magpieEntry(m)
 	}
 	return out
 }
 
-// EntryFromRaw turns one /v1/models row into the magpie model shape.
-func EntryFromRaw(raw map[string]any) map[string]any {
-	id, _ := raw["id"].(string)
-	name, _ := raw["name"].(string)
+func magpieEntry(m model.ModelInfo) map[string]any {
+	name := m.Name
 	if strings.TrimSpace(name) == "" {
-		name = id
+		name = m.ID
 	}
-	metadata, _ := raw["metadata"].(map[string]any)
-
-	context := firstPositive(
-		number(raw["context_window"]), number(raw["context_length"]), number(raw["context"]), number(metadata["context_window"]),
-	)
-	if context == 0 {
-		context = 200000
+	contextWindow := m.ContextWindow
+	if contextWindow == 0 {
+		contextWindow = 200000
 	}
-	maxInput := firstPositive(number(raw["max_input"]), numberOrZeroWhenNumber(raw["input"]), number(metadata["max_input"]))
-	output := firstPositive(
-		number(raw["max_output"]), number(raw["output"]), number(metadata["max_output"]),
-	)
-	if output == 0 {
-		output = 32000
+	maxOutput := m.MaxOutput
+	if maxOutput == 0 {
+		maxOutput = 32000
 	}
-	modalities := firstStrings(raw["modalities"], stringSlice(raw["input"]), stringSlice(metadata["input_modalities"]))
-	efforts := firstStrings(raw["reasoning_efforts"], raw["efforts"])
-	reasoning := truthy(raw["reasoning"]) || truthy(raw["supports_reasoning"]) || truthy(metadata["reasoning"]) || len(efforts) > 0
-	toolcall := true
-	if v, ok := raw["tool_call"]; ok {
-		toolcall = truthy(v)
-	} else if v, ok := metadata["tool_call"]; ok {
-		toolcall = truthy(v)
-	}
-	return entry(id, name, context, maxInput, output, modalities, efforts, reasoning, toolcall)
-}
-
-func entry(id, name string, context, maxInput, output int, modalities, efforts []string, reasoning, toolcall bool) map[string]any {
+	modalities := m.InputModalities
 	if len(modalities) == 0 {
 		modalities = []string{"text"}
 	}
@@ -76,28 +113,28 @@ func entry(id, name string, context, maxInput, output int, modalities, efforts [
 	pdf := contains(modalities, "pdf")
 	attachment := image || audio || video || pdf
 
-	limit := map[string]any{"context": context, "output": output}
-	if maxInput > 0 {
-		limit["input"] = maxInput
+	limit := map[string]any{"context": contextWindow, "output": maxOutput}
+	if m.MaxInput > 0 {
+		limit["input"] = m.MaxInput
 	}
 
 	table := map[string]any{
-		"id":         id,
+		"id":         m.ID,
 		"name":       name,
-		"api":        map[string]any{"id": id, "npm": "@ai-sdk/openai-compatible"},
+		"api":        map[string]any{"id": m.ID, "npm": "@ai-sdk/openai-compatible"},
 		"status":     "active",
 		"headers":    map[string]any{},
 		"options":    map[string]any{},
 		"limit":      limit,
-		"reasoning":  reasoning,
+		"reasoning":  m.Reasoning,
 		"attachment": attachment,
-		"tool_call":  toolcall,
+		"tool_call":  m.ToolCall,
 		"modalities": map[string]any{"input": toAny(modalities), "output": []any{"text"}},
 		"capabilities": map[string]any{
 			"temperature": true,
-			"reasoning":   reasoning,
+			"reasoning":   m.Reasoning,
 			"attachment":  attachment,
-			"toolcall":    toolcall,
+			"toolcall":    m.ToolCall,
 			"input":       map[string]any{"text": true, "image": image, "audio": audio, "video": video, "pdf": pdf},
 			"output":      map[string]any{"text": true, "image": false, "audio": false, "video": false, "pdf": false},
 			"interleaved": false,
@@ -108,9 +145,9 @@ func entry(id, name string, context, maxInput, output int, modalities, efforts [
 		"rateWas":      0,
 		"cost":         map[string]any{"input": 0, "output": 0, "cache": map[string]any{"read": 0, "write": 0}},
 	}
-	if len(efforts) > 0 {
-		variants := make(map[string]any, len(efforts))
-		for _, effort := range efforts {
+	if len(m.ReasoningEfforts) > 0 {
+		variants := make(map[string]any, len(m.ReasoningEfforts))
+		for _, effort := range m.ReasoningEfforts {
 			variants[effort] = map[string]any{"reasoningEffort": effort}
 		}
 		table["variants"] = variants
@@ -133,70 +170,4 @@ func toAny(values []string) []any {
 		out[i] = value
 	}
 	return out
-}
-
-func number(value any) float64 {
-	switch v := value.(type) {
-	case float64:
-		return v
-	case float32:
-		return float64(v)
-	case int:
-		return float64(v)
-	case int64:
-		return float64(v)
-	default:
-		return 0
-	}
-}
-
-func numberOrZeroWhenNumber(value any) float64 {
-	return number(value)
-}
-
-func firstPositive(values ...float64) int {
-	for _, value := range values {
-		if value > 0 {
-			return int(value)
-		}
-	}
-	return 0
-}
-
-func stringSlice(value any) []string {
-	if list, ok := value.([]string); ok {
-		return list
-	}
-	if list, ok := value.([]any); ok {
-		out := make([]string, 0, len(list))
-		for _, item := range list {
-			if s, ok := item.(string); ok {
-				out = append(out, s)
-			}
-		}
-		return out
-	}
-	return nil
-}
-
-func firstStrings(values ...any) []string {
-	for _, value := range values {
-		if list := stringSlice(value); len(list) > 0 {
-			return list
-		}
-	}
-	return nil
-}
-
-func truthy(value any) bool {
-	switch v := value.(type) {
-	case bool:
-		return v
-	case string:
-		return v != "" && v != "false"
-	case float64:
-		return v != 0
-	default:
-		return false
-	}
 }

@@ -1,0 +1,10 @@
+listen = "127.0.0.1:8090"
+server_keys = ["sk-freellm-test"]
+subscriptions = ["testdata/local-clash.yaml"]
+strategy = "fill-first"
+retry = 3
+health_check_interval = "10m"
+subscription_refresh_interval = "30m"
+connect_timeout = "60s"
+upstream_opencode = "https://opencode.ai/inference"
+log_level = "debug"
