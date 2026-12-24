@@ -36,7 +36,7 @@ func (p *Pool) startRefreshLoop() {
 }
 
 // refreshSubscription 拉取新订阅，先探测所有新增节点，再整体替换节点池。
-// 拉取失败、解析为空、或新池探测后没有任何健康节点时，完整保留旧节点池。
+// 拉取失败、解析为空、或新池在任一启用渠道下没有任何健康节点时，完整保留旧节点池。
 func (p *Pool) refreshSubscription(ctx context.Context) {
 	dialers, groups, skipped, err := p.fetchDialers(ctx)
 	if err != nil {
@@ -48,16 +48,21 @@ func (p *Pool) refreshSubscription(ctx context.Context) {
 	oldStates := p.states
 	oldCooling := p.cooling
 	oldCount := len(p.entries)
+	channels := p.channelsLocked()
+	oldKeys := make(map[string]bool, oldCount)
+	for _, d := range p.entries {
+		oldKeys[d.Key()] = true
+	}
 	var newDialers []model.Dialer
 	for _, d := range dialers {
-		if _, ok := oldStates[d.Key()]; !ok {
+		if !oldKeys[d.Key()] {
 			newDialers = append(newDialers, d)
 		}
 	}
 	p.mu.Unlock()
 
 	// 关键：新节点先在旧池之外探测完，再切换。
-	results := map[string]nodeProbeResult{}
+	results := map[stateKey]nodeProbeResult{}
 	if len(newDialers) > 0 {
 		p.logger.Printf("[proxypool] refresh probing %d new nodes before switching", len(newDialers))
 		results = p.probeCandidates(newDialers)
@@ -65,59 +70,67 @@ func (p *Pool) refreshSubscription(ctx context.Context) {
 
 	now := time.Now()
 	p.mu.Lock()
-	states := make(map[string]*nodeState, len(dialers))
-	cooling := make(map[string]time.Time, len(dialers))
-	added, healthy := 0, 0
+	states := make(map[stateKey]*nodeState, len(dialers)*len(channels))
+	cooling := make(map[stateKey]time.Time)
+	channelHealthy := make(map[string]int, len(channels))
 	for _, d := range dialers {
 		key := d.Key()
-		if st, ok := oldStates[key]; ok {
-			states[key] = st
-			if st.healthy {
-				healthy++
-			}
-		} else {
-			st := &nodeState{known: true, lastCheck: now}
-			if result, ok := results[key]; ok {
-				st.healthy = result.healthy
-				st.latency = result.latency
-			}
-			states[key] = st
-			added++
-			if st.healthy {
-				healthy++
+		for _, ch := range channels {
+			k := stateKey{channel: ch, key: key}
+			if st, ok := oldStates[k]; ok {
+				states[k] = st
+				if st.healthy {
+					channelHealthy[ch]++
+				}
 			} else {
-				cooling[key] = now.Add(failureCooldown)
+				st := &nodeState{known: true, lastCheck: now}
+				if result, ok := results[k]; ok {
+					st.healthy = result.healthy
+					st.latency = result.latency
+				}
+				states[k] = st
+				if st.healthy {
+					channelHealthy[ch]++
+				} else {
+					cooling[k] = now.Add(failureCooldown)
+				}
 			}
-		}
-		if until, ok := oldCooling[key]; ok && until.After(now) {
-			cooling[key] = until
+			if until, ok := oldCooling[k]; ok && until.After(now) {
+				cooling[k] = until
+			}
 		}
 	}
-	if healthy == 0 {
-		p.mu.Unlock()
-		p.logger.Printf("[proxypool] refresh produced 0 healthy nodes, keeping existing %d nodes", oldCount)
-		return
+	for _, ch := range channels {
+		if channelHealthy[ch] == 0 {
+			p.mu.Unlock()
+			p.logger.Printf("[proxypool] refresh produced 0 healthy nodes for channel %s, keeping existing %d nodes", ch, oldCount)
+			return
+		}
 	}
 
+	validKeys := make(map[string]bool, len(dialers))
+	for _, d := range dialers {
+		validKeys[d.Key()] = true
+	}
 	p.entries = dialers
-	p.next = 0
+	p.next = make(map[string]int)
 	p.states = states
 	p.groups = groups
 	p.cooling = cooling
-	if p.current != nil {
-		if _, ok := states[p.current.Key()]; !ok {
-			p.current = nil
+	for ch, cur := range p.current {
+		if cur != nil && !validKeys[cur.Key()] {
+			delete(p.current, ch)
 		}
 	}
 	p.mu.Unlock()
 
-	p.logger.Printf("[proxypool] subscription refreshed: %d -> %d nodes (added=%d healthy=%d skipped=%d)",
-		oldCount, len(dialers), added, healthy, skipped)
+	p.logger.Printf("[proxypool] subscription refreshed: %d -> %d nodes (added=%d healthy=%v skipped=%d)",
+		oldCount, len(dialers), len(newDialers), channelHealthy, skipped)
 }
 
-// probeCandidates 在切换前探测一批新节点，只返回结果，不改动当前节点池。
-func (p *Pool) probeCandidates(entries []model.Dialer) map[string]nodeProbeResult {
-	results := make(map[string]nodeProbeResult, len(entries))
+// probeCandidates 在切换前探测一批新节点，只返回每节点每渠道的结果，不改动当前节点池。
+func (p *Pool) probeCandidates(entries []model.Dialer) map[stateKey]nodeProbeResult {
+	results := make(map[stateKey]nodeProbeResult, len(entries))
 	if p.skipProbe {
 		return results
 	}
@@ -132,10 +145,11 @@ func (p *Pool) probeCandidates(entries []model.Dialer) map[string]nodeProbeResul
 		go func() {
 			defer wg.Done()
 			for d := range jobs {
-				ok, latency := p.probeNode(p.baseCtx, d)
-				mu.Lock()
-				results[d.Key()] = nodeProbeResult{healthy: ok, latency: latency}
-				mu.Unlock()
+				for _, r := range p.probeNode(p.baseCtx, d) {
+					mu.Lock()
+					results[stateKey{channel: r.channel, key: d.Key()}] = nodeProbeResult{healthy: r.healthy, latency: r.latency}
+					mu.Unlock()
+				}
 			}
 		}()
 	}

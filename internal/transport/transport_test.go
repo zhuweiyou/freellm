@@ -18,20 +18,26 @@ func (d fakeDialer) Label() string                                          { re
 func (d fakeDialer) Key() string                                            { return string(d) }
 
 type fakePool struct {
-	nodes    []model.Dialer
-	retry    int
-	taken    int
-	reported []int
+	nodes            []model.Dialer
+	retry            int
+	taken            int
+	reported         []int
+	takenChannels    []string
+	reportedChannels []string
 }
 
 func (p *fakePool) Retry() int { return p.retry }
-func (p *fakePool) Take(context.Context) (model.Dialer, error) {
+func (p *fakePool) Take(_ context.Context, channel string) (model.Dialer, error) {
+	p.takenChannels = append(p.takenChannels, channel)
 	node := p.nodes[p.taken%len(p.nodes)]
 	p.taken++
 	return node, nil
 }
-func (p *fakePool) RecordCall(model.Dialer)           {}
-func (p *fakePool) Report(_ model.Dialer, status int) { p.reported = append(p.reported, status) }
+func (p *fakePool) RecordCall(model.Dialer) {}
+func (p *fakePool) Report(_ model.Dialer, channel string, status int) {
+	p.reported = append(p.reported, status)
+	p.reportedChannels = append(p.reportedChannels, channel)
+}
 
 func TestDoRetriesOnServerError(t *testing.T) {
 	pool := &fakePool{
@@ -43,7 +49,7 @@ func TestDoRetriesOnServerError(t *testing.T) {
 		t.Fatal(err)
 	}
 	attempts := 0
-	response, err := Do(pool, req, func(_ context.Context, _ model.Dialer, _ *http.Request) (*http.Response, error) {
+	response, err := Do(pool, req, model.ChannelKilo, func(_ context.Context, _ model.Dialer, _ *http.Request) (*http.Response, error) {
 		attempts++
 		if attempts == 1 {
 			return &http.Response{
@@ -70,6 +76,11 @@ func TestDoRetriesOnServerError(t *testing.T) {
 	if len(pool.reported) != 2 || pool.reported[0] != 500 || pool.reported[1] != 200 {
 		t.Fatalf("reported = %v", pool.reported)
 	}
+	for i, ch := range append(pool.takenChannels, pool.reportedChannels...) {
+		if ch != model.ChannelKilo {
+			t.Fatalf("channel[%d] = %q, want %q", i, ch, model.ChannelKilo)
+		}
+	}
 }
 
 func TestDoDoesNotRetryClientError(t *testing.T) {
@@ -79,7 +90,7 @@ func TestDoDoesNotRetryClientError(t *testing.T) {
 		t.Fatal(err)
 	}
 	attempts := 0
-	response, err := Do(pool, req, func(_ context.Context, _ model.Dialer, _ *http.Request) (*http.Response, error) {
+	response, err := Do(pool, req, model.ChannelKilo, func(_ context.Context, _ model.Dialer, _ *http.Request) (*http.Response, error) {
 		attempts++
 		return &http.Response{
 			StatusCode: http.StatusBadRequest,

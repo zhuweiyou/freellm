@@ -38,8 +38,13 @@ func (p *Pool) startProbe() {
 		return
 	}
 	p.probeOnce.Do(func() {
+		channels := p.targetChannels()
 		p.mu.Lock()
-		p.probeReady = make(chan struct{})
+		p.probeReady = make(map[string]chan struct{}, len(channels))
+		p.probeReadyDone = make(map[string]bool, len(channels))
+		for _, ch := range channels {
+			p.probeReady[ch] = make(chan struct{})
+		}
 		entries := append([]model.Dialer(nil), p.entries...)
 		p.mu.Unlock()
 		go p.probeAll(entries)
@@ -67,25 +72,33 @@ func (p *Pool) startHealthLoop() {
 	})
 }
 
+// needsProbeLocked 判断一个节点是否有任一渠道需要本轮复检（调用方持有 p.mu）。
+func (p *Pool) needsProbeLocked(d model.Dialer, now time.Time) bool {
+	key := d.Key()
+	for _, ch := range p.channelsLocked() {
+		st := p.states[stateKey{channel: ch, key: key}]
+		if st == nil || !st.known {
+			return true
+		}
+		if !st.healthy {
+			return true
+		}
+		if now.Sub(st.lastCheck) >= healthyRecheck {
+			return true
+		}
+	}
+	return false
+}
+
 // probeDue 挑出「冷却已到期的死节点 + 超过复检周期的健康节点 + 还没测过的节点」重测。
 func (p *Pool) probeDue() {
 	now := time.Now()
 	p.mu.Lock()
 	var targets []model.Dialer
 	for _, d := range p.entries {
-		st := p.states[d.Key()]
-		if st == nil || !st.known {
+		if p.needsProbeLocked(d, now) {
 			targets = append(targets, d)
-			continue
 		}
-		if st.healthy {
-			if now.Sub(st.lastCheck) >= healthyRecheck {
-				targets = append(targets, d)
-			}
-			continue
-		}
-		// 死节点每轮都重试（冷却只影响“被选中服务”，不影响探测）。
-		targets = append(targets, d)
 	}
 	p.mu.Unlock()
 	if len(targets) == 0 {
@@ -93,16 +106,16 @@ func (p *Pool) probeDue() {
 	}
 	p.logger.Printf("[proxypool] health check start: targets=%d", len(targets))
 	healthy := p.probeBatch(targets, false)
-	p.logger.Printf("[proxypool] health check done: scanned=%d healthy=%d", len(targets), healthy)
+	p.logger.Printf("[proxypool] health check done: scanned=%d healthy=%v", len(targets), healthy)
 }
 
-// waitProbe 让第一次请求最多等 probeWait，看能不能等到健康节点消息。
-func (p *Pool) waitProbe(ctx context.Context) {
+// waitProbe 让第一次请求最多等 probeWait，看能不能等到该渠道的健康节点消息。
+func (p *Pool) waitProbe(ctx context.Context, channel string) {
 	if p.skipProbe || p.firstWait <= 0 {
 		return
 	}
 	p.mu.Lock()
-	ch := p.probeReady
+	ch := p.probeReady[channel]
 	p.mu.Unlock()
 	if ch == nil {
 		return
@@ -117,58 +130,81 @@ func (p *Pool) waitProbe(ctx context.Context) {
 	}
 }
 
+// closeProbeReadyLocked 关闭某渠道的首次探测等待信号（幂等，调用方持有 p.mu）。
+func (p *Pool) closeProbeReadyLocked(channel string) {
+	if p.probeReadyDone[channel] {
+		return
+	}
+	if ch := p.probeReady[channel]; ch != nil {
+		close(ch)
+		p.probeReadyDone[channel] = true
+	}
+}
+
 func (p *Pool) probeAll(entries []model.Dialer) {
 	started := time.Now()
 	healthy := p.probeBatch(entries, true)
-	p.probeReadyOnce.Do(func() { close(p.probeReady) })
-	p.logger.Printf("[proxypool] probe done: total=%d healthy=%d dead=%d in %s",
-		len(entries), healthy, len(entries)-healthy, time.Since(started).Round(time.Second))
+	p.mu.Lock()
+	for _, ch := range p.channelsLocked() {
+		p.closeProbeReadyLocked(ch)
+	}
+	p.mu.Unlock()
+	p.logger.Printf("[proxypool] probe done: total=%d healthy=%v in %s",
+		len(entries), healthy, time.Since(started).Round(time.Second))
 }
 
-// probeBatch 并发探测一批节点，返回健康数量。initial 为真时，一旦出现第一个健康
-// 节点就关闭 probeReady，让第一次请求能尽快放行。
-func (p *Pool) probeBatch(entries []model.Dialer, initial bool) int {
+// probeBatch 并发探测一批节点，按目标渠道写状态；返回各渠道的健康数量。
+// initial 为真时，某渠道一旦出现第一个健康节点就关闭该渠道的 probeReady，
+// 让第一次请求能尽快放行。
+func (p *Pool) probeBatch(entries []model.Dialer, initial bool) map[string]int {
 	if !p.probeRunMu.TryLock() {
-		return 0 // 上一轮还没跑完，跳过这一轮，避免叠加
+		return map[string]int{} // 上一轮还没跑完，跳过这一轮，避免叠加
 	}
 	defer p.probeRunMu.Unlock()
 
 	jobs := make(chan model.Dialer)
 	var wg sync.WaitGroup
+	healthy := map[string]int{}
 	var mu sync.Mutex
-	healthy := 0
 
 	for i := 0; i < probeWorkers; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for d := range jobs {
-				ok, latency := p.probeNode(p.baseCtx, d)
+				results := p.probeNode(p.baseCtx, d)
 				p.mu.Lock()
-				st := p.states[d.Key()]
-				if st == nil {
-					st = &nodeState{}
-					p.states[d.Key()] = st
-				}
-				st.known = true
-				st.latency = latency
-				st.lastCheck = time.Now()
-				if ok {
-					st.healthy = true
-					delete(p.cooling, d.Key())
-				} else {
-					st.healthy = false
-					p.coolLocked(d.Key(), failureCooldown)
+				for _, res := range results {
+					k := stateKey{channel: res.channel, key: d.Key()}
+					st := p.states[k]
+					if st == nil {
+						st = &nodeState{}
+						p.states[k] = st
+					}
+					st.known = true
+					st.latency = res.latency
+					st.lastCheck = time.Now()
+					if res.healthy {
+						st.healthy = true
+						delete(p.cooling, k)
+						if initial {
+							mu.Lock()
+							healthy[res.channel]++
+							if healthy[res.channel] == 1 {
+								p.closeProbeReadyLocked(res.channel)
+							}
+							mu.Unlock()
+						} else {
+							mu.Lock()
+							healthy[res.channel]++
+							mu.Unlock()
+						}
+					} else {
+						st.healthy = false
+						p.coolLocked(k, failureCooldown)
+					}
 				}
 				p.mu.Unlock()
-				if ok {
-					mu.Lock()
-					healthy++
-					if initial && healthy == 1 {
-						p.probeReadyOnce.Do(func() { close(p.probeReady) })
-					}
-					mu.Unlock()
-				}
 			}
 		}()
 	}
@@ -183,7 +219,9 @@ func (p *Pool) probeBatch(entries []model.Dialer, initial bool) int {
 
 // defaultProbeTargets keeps the historic single-target behavior for callers that
 // never call SetProbeTargets (e.g. unit tests exercising the pool directly).
-var defaultProbeTargets = []model.ProbeTarget{{Addr: "opencode.ai:443", ServerName: "opencode.ai"}}
+var defaultProbeTargets = []model.ProbeTarget{{
+	Channel: model.ChannelOpencode, Addr: "opencode.ai:443", ServerName: "opencode.ai",
+}}
 
 // SetProbeTargets 设置节点要被判定为健康必须连到的上游端点。服务端传入它挂载
 // 的渠道对应的目标，所以只开 kilo 的服务端只探 kilo 上游（不探 opencode）。
@@ -204,26 +242,41 @@ func (p *Pool) targets() []model.ProbeTarget {
 	return p.probeTargets
 }
 
-// probeNode 先做真实 TLS 握手：1.1.1.1 验隧道，再对每个已启用渠道的上游验目标
-// 可达；随后对带主动探测（ActiveProbe）的目标，经该节点发一次真实的最小推理
-// 请求，只有上游 2xx 才算这个节点健康。任一检查不通过即判该节点不健康。
-func (p *Pool) probeNode(ctx context.Context, d model.Dialer) (bool, time.Duration) {
-	started := time.Now()
-	if err := tlsProbe(ctx, d, "1.1.1.1:443", "1.1.1.1", true); err != nil {
-		return false, 0
+type probeTargetResult struct {
+	channel string
+	healthy bool
+	latency time.Duration
+}
+
+// probeNode 先做一次 1.1.1.1 隧道 TLS 握手（失败则所有渠道都判失败），再对每个
+// 探测目标独立做 TLS 可达性 + 可选主动探测，返回每个目标（渠道）各自的结果。
+func (p *Pool) probeNode(ctx context.Context, d model.Dialer) []probeTargetResult {
+	targets := p.targets()
+	results := make([]probeTargetResult, len(targets))
+	for i, target := range targets {
+		results[i].channel = targetChannel(target)
 	}
-	for _, target := range p.targets() {
+	if err := tlsProbe(ctx, d, "1.1.1.1:443", "1.1.1.1", true); err != nil {
+		return results
+	}
+	for i, target := range targets {
+		ch := targetChannel(target)
+		started := time.Now()
+		healthy := true
 		if err := tlsProbe(ctx, d, target.Addr, target.ServerName, target.Insecure); err != nil {
-			return false, 0
-		}
-		if target.Active != nil {
+			healthy = false
+		} else if target.Active != nil {
 			if err := activeProbe(ctx, d, target); err != nil {
-				p.logger.Printf("[proxypool] active probe failed: node=%s err=%v", d.Label(), err)
-				return false, 0
+				p.logger.Printf("[proxypool] active probe failed: channel=%s node=%s err=%v", ch, d.Label(), err)
+				healthy = false
 			}
 		}
+		results[i] = probeTargetResult{channel: ch, healthy: healthy}
+		if healthy {
+			results[i].latency = time.Since(started)
+		}
 	}
-	return true, time.Since(started)
+	return results
 }
 
 // activeProbe 经节点发出目标提供的真实请求，并要求上游返回 2xx。流式响应体

@@ -97,6 +97,13 @@ internal/
 判成非官方客户端直接回 429），只有上游 2xx 才算健康，
 429/5xx/传输失败都会把节点标成不健康并冷却；kilo 目标目前只有 TLS 探测（`Active` 为 nil）。
 
+**健康状态按渠道隔离**：`ProbeTarget.Channel` 标明目标所属渠道；`Pool` 的 states/cooling 以
+`(channel, nodeKey)` 为键，fill-first 的 current 与 round-robin 的 next 也按渠道分开。`probeNode` 先做
+`1.1.1.1:443` 隧道检查（失败则所有渠道都判失败），再对每个目标独立探测；某个渠道的主动探测失败只影响该渠道的
+健康与冷却。`transport.NodePool` 的 `Take(ctx, channel)` / `Report(node, channel, status)` 显式带渠道
+（`opencode.NewClients` 固定 `opencode`，kilo 的 HTTP client 固定 `kilo`）。订阅刷新时任一启用渠道的新池健康数
+为 0 就保留旧池。
+
 ## 4. opencode 渠道
 
 - `internal/opencode/gateway.go`：`New(cfg, pool, connectTimeout, logger)` 打造 `opencode2api` 网关；
@@ -142,6 +149,7 @@ internal/
 
 `internal/gateway` 使用 **go-chi**：
 - `chi.NewRouter()` 注册 `GET /healthz`、`GET /freellm/health`，以及带 `authMiddleware` 的受保护路由组；
+  `/freellm/health` 保留聚合 `nodes{total,healthy,cooling,unknown}`（healthy=对所有启用渠道都健康、cooling/unknown=任一渠道），并新增 `channels: {"opencode": {...}, "kilo": {...}}` 的每渠道统计；
 - `GET /v1/models`：按渠道顺序合并 `channel.Models()`；**服务端始终加 `channel/` 前缀**（`opencode/<id>`、`kilo/<id>`，单渠道也一样），同 id 保留一条（opencode 优先）；
 - `POST /v1/chat/completions`：按模型归属或 `channel/` 前缀路由到对应 channel 的 `Handler()`；转发前去掉前缀，让上游收到原始模型 id；未知 → 第一个渠道（opencode）；
 - 其它路径（`/v1/responses`、`/v1/messages` 等）由 chi 的 `/*` fallback 处理：请求体带 `model` 时按 `channel/` 前缀路由并去掉前缀；否则转给第一个渠道。

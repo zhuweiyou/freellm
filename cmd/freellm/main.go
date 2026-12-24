@@ -98,7 +98,7 @@ func assemble(ctx context.Context, cfg config.Config, logger *slog.Logger, prefi
 	if wantKilo {
 		channelList = append(channelList, kilo.New(
 			cfg.UpstreamKilo,
-			transport.NewHTTPClient(pool, cfg.ConnectTimeout),
+			transport.NewHTTPClient(pool, cfg.ConnectTimeout, model.ChannelKilo),
 			logger,
 		))
 	}
@@ -123,12 +123,14 @@ func probeTargets(cfg config.Config, channels []string) []model.ProbeTarget {
 		switch channel {
 		case config.ChannelOpencode:
 			if target, ok := probeTargetFromURL(cfg.UpstreamOpencode); ok {
+				target.Channel = config.ChannelOpencode
 				target.Active = opencode.NewActiveProbe(cfg.UpstreamOpencode)
 				target.Transport = opencode.NewProbeTransport
 				targets = append(targets, target)
 			}
 		case config.ChannelKilo:
 			if target, ok := probeTargetFromURL(cfg.UpstreamKilo); ok {
+				target.Channel = config.ChannelKilo
 				targets = append(targets, target)
 			}
 		}

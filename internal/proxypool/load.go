@@ -59,14 +59,18 @@ func (p *Pool) reload(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	states := make(map[string]*nodeState, len(dialers))
+	channels := p.targetChannels()
+	states := make(map[stateKey]*nodeState, len(dialers)*len(channels))
 	for _, d := range dialers {
-		states[d.Key()] = &nodeState{}
+		for _, ch := range channels {
+			states[stateKey{channel: ch, key: d.Key()}] = &nodeState{}
+		}
 	}
 	p.mu.Lock()
 	p.entries = dialers
-	p.next = 0
-	p.cooling = make(map[string]time.Time)
+	p.next = make(map[string]int)
+	p.current = make(map[string]model.Dialer)
+	p.cooling = make(map[stateKey]time.Time)
 	p.states = states
 	p.groups = groups
 	p.mu.Unlock()

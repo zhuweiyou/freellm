@@ -30,6 +30,7 @@ type Channel interface {
 // StatsProvider is the node-pool snapshot used by /freellm/health.
 type StatsProvider interface {
 	Stats() (total, healthy, cooling, unknown int)
+	ChannelStats() map[string]model.HealthStats
 	Strategy() string
 }
 
@@ -108,6 +109,15 @@ func (g *Gateway) handleHealth(w http.ResponseWriter, _ *http.Request) {
 
 func (g *Gateway) handlePoolHealth(w http.ResponseWriter, _ *http.Request) {
 	total, healthy, cooling, unknown := g.stats.Stats()
+	channels := map[string]map[string]int{}
+	for name, hs := range g.stats.ChannelStats() {
+		channels[name] = map[string]int{
+			"total":   hs.Total,
+			"healthy": hs.Healthy,
+			"cooling": hs.Cooling,
+			"unknown": hs.Unknown,
+		}
+	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"status":        "ok",
 		"strategy":      g.stats.Strategy(),
@@ -118,6 +128,7 @@ func (g *Gateway) handlePoolHealth(w http.ResponseWriter, _ *http.Request) {
 			"cooling": cooling,
 			"unknown": unknown,
 		},
+		"channels": channels,
 	})
 }
 

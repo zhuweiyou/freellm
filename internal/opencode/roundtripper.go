@@ -18,7 +18,7 @@ const defaultResponseHeaderTimeout = 300 * time.Second
 // proxy entry injected into opencode2api.
 func NewClients(pool transport.NodePool, connectTimeout time.Duration) (*http.Client, *http.Client) {
 	rejectRedirect := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	regular := transport.NewHTTPClient(pool, connectTimeout)
+	regular := transport.NewHTTPClient(pool, connectTimeout, model.ChannelOpencode)
 	return regular, &http.Client{
 		Transport:     &bunRoundTripper{pool: pool, connectTimeout: connectTimeout},
 		CheckRedirect: rejectRedirect,
@@ -31,7 +31,7 @@ type bunRoundTripper struct {
 }
 
 func (t *bunRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
-	return transport.Do(t.pool, req, func(_ context.Context, node model.Dialer, req *http.Request) (*http.Response, error) {
+	return transport.Do(t.pool, req, model.ChannelOpencode, func(_ context.Context, node model.Dialer, req *http.Request) (*http.Response, error) {
 		connectTimeout := t.connectTimeout
 		if connectTimeout <= 0 {
 			connectTimeout = 10 * time.Second
