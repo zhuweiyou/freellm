@@ -18,8 +18,8 @@ import (
 	"github.com/zhuweiyou/freellm/internal/proxyparse/parseutil"
 )
 
-// node 把一个 Clash 节点包成 Dialer：ss / vmess / vless / trojan /
-// hysteria / hysteria2 / tuic / snell / http / socks5 等都由 mihomo 内核
+// node 把一个 Clash 节点包成 Dialer：ss、vmess、vless、trojan、
+// hysteria、hysteria2、tuic、snell、http、socks5 等都由 mihomo 内核
 // 负责，我们只负责取节点、拨号。
 type node struct {
 	name  string

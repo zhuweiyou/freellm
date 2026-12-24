@@ -1,5 +1,5 @@
-// Package proxyparse 把订阅正文（纯文本 / URI / base64 / Clash YAML / Surge /
-// Quantumult X / sing-box / ssd）解析成可拨号的 model.Dialer 实现。
+// Package proxyparse 把订阅正文（Clash YAML、Surge、Quantumult X、sing-box、
+// ssd://、base64 或明文 URI 列表、纯文本）解析成可拨号的 model.Dialer 实现。
 //
 // 结构：每种格式一个子包（clash / uri / surge / quanx / singbox / ssd，以及
 // 轻协议的 entry、面向 mihomo 的 clashnode、共享的 parseutil、轻量兜底的

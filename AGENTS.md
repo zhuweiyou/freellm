@@ -32,7 +32,7 @@ internal/
     clash/ uri/ surge/ quanx/ singbox/ ssd/  #  各格式解析器（统一 Parse(text) 签名）
     entry/                    #   轻协议出口（http/https/socks5/socks5h）与拨号
     clashnode/                #   Clash.Meta map → mihomoNode（mihomo 内核拨号）
-    plain/                    #   纯文本 / 轻协议 URI / base64 / 旧版兜底
+    plain/                    #   纯文本 IP:PORT、轻协议 URI、base64 兜底
     parseutil/                #   共享小工具（CSV/端口/base64/hash 等）
   proxypool/                  # 节点池：装载订阅、健康检查/冷却/刷新/选路/统计
   opencode/                   # opencode 渠道：opencode2api 封装 + 内置模型表（models.go）
@@ -59,12 +59,12 @@ internal/
 | 子包 | 格式 | 说明 |
 | --- | --- | --- |
 | `clash` | Clash YAML `proxies:` | 交 mihomo `ParseProxy`；`dialer-proxy` 节点跳过 |
-| `ssd` | `ssd://base64(json)` | ss 节点；支持 obfs / v2ray-plugin |
+| `ssd` | `ssd://base64(json)` | ss 节点；支持 obfs、v2ray-plugin |
 | `surge` | Surge `[Proxy]`（.conf 或裸行） | 只取 `[Proxy]` 段；忽略其它 section |
 | `quanx` | Quantumult X `[server_local]`/`[server_remote]`/`[server]` | 只解析内联节点行 |
 | `singbox` | sing-box JSON `outbounds`（对象或数组） | `selector`/`urltest`/`direct` 等内部类型静默跳过 |
 | `uri` | base64 或明文 URI 列表 | http/https/socks5/socks5h 走 `entry`；其余交 mihomo `ConvertsV2Ray`；ss legacy 带 padding/含 `/` 先归一 |
-| `plain` | 纯文本 `IP:PORT[:USER:PASS]` / 轻协议 URI / base64 / 旧版兜底 | 输出 `entry.Entry` |
+| `plain` | 纯文本 `IP:PORT[:USER:PASS]`、轻协议 URI、base64 | 输出 `entry.Entry` |
 
 - `entry`：轻协议出口（http/https/socks5/socks5h）与拨号；`clashnode`：Clash.Meta map → `mihomoNode`
   （统一补 vmess `alterId`/`cipher`，失败即 skipped）；`parseutil`：共享小工具。
