@@ -20,6 +20,17 @@
 
 适合：用 [magpie](https://usemagpie.ai) 统一管理账号、路由和故障切换。
 
+<p>
+  <a href="https://usemagpie.ai/p/magpie-freellm">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://usemagpie.ai/img/add-to-magpie-light.svg">
+      <img src="https://usemagpie.ai/img/add-to-magpie.svg" alt="Add to magpie" width="176" height="40">
+    </picture>
+  </a>
+</p>
+
+点击上面的按钮会打开 magpie 的插件页并弹出 `magpie-freellm` 的详情，确认后点「安装」即可（链接本身不会自动安装）。
+
 ### 1. 安装
 
 ```bash
