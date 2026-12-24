@@ -58,11 +58,11 @@ func TestPoolLoadsBase64TxtSubscriptionFile(t *testing.T) {
 func TestPoolFillFirstAndCooldown(t *testing.T) {
 	pool := startTestPool(t, writeSubscription(t, "127.0.0.1:9001\n127.0.0.1:9002\n"), model.StrategyFillFirst)
 
-	first, err := pool.Take(context.Background())
+	first, err := pool.Take(context.Background(), model.ChannelOpencode)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := pool.Take(context.Background())
+	second, err := pool.Take(context.Background(), model.ChannelOpencode)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,8 +70,8 @@ func TestPoolFillFirstAndCooldown(t *testing.T) {
 		t.Fatalf("fill-first switched nodes: %s -> %s", first.Key(), second.Key())
 	}
 
-	pool.Report(first, 429)
-	next, err := pool.Take(context.Background())
+	pool.Report(first, model.ChannelOpencode, 429)
+	next, err := pool.Take(context.Background(), model.ChannelOpencode)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,11 +83,11 @@ func TestPoolFillFirstAndCooldown(t *testing.T) {
 func TestPoolRoundRobin(t *testing.T) {
 	pool := startTestPool(t, writeSubscription(t, "127.0.0.1:9001\n127.0.0.1:9002\n"), model.StrategyRoundRobin)
 
-	first, err := pool.Take(context.Background())
+	first, err := pool.Take(context.Background(), model.ChannelOpencode)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := pool.Take(context.Background())
+	second, err := pool.Take(context.Background(), model.ChannelOpencode)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,13 +104,13 @@ func TestPoolStatsAndNodes(t *testing.T) {
 		t.Fatalf("initial stats = %d/%d/%d/%d", total, healthy, cooling, unknown)
 	}
 
-	node, err := pool.Take(context.Background())
+	node, err := pool.Take(context.Background(), model.ChannelOpencode)
 	if err != nil {
 		t.Fatal(err)
 	}
 	pool.RecordCall(node)
 	pool.RecordCall(node)
-	pool.Report(node, 200)
+	pool.Report(node, model.ChannelOpencode, 200)
 	total, healthy, _, unknown = pool.Stats()
 	if total != 2 || healthy != 1 || unknown != 1 {
 		t.Fatalf("stats after success = %d/%d/%d/%d", total, healthy, 0, unknown)
@@ -121,5 +121,89 @@ func TestPoolStatsAndNodes(t *testing.T) {
 	}
 	if nodes[0].TotalCalls != 2 {
 		t.Fatalf("total calls = %d, want 2", nodes[0].TotalCalls)
+	}
+}
+
+func TestPoolReportIsolatesChannels(t *testing.T) {
+	pool := New([]string{writeSubscription(t, "127.0.0.1:9001\n127.0.0.1:9002\n")}, 0, 0, model.StrategyFillFirst, nil)
+	pool.skipProbe = true
+	pool.SetProbeTargets([]model.ProbeTarget{
+		{Channel: model.ChannelOpencode},
+		{Channel: model.ChannelKilo},
+	})
+	if err := pool.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Shutdown)
+
+	first, err := pool.Take(context.Background(), model.ChannelOpencode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool.Report(first, model.ChannelOpencode, 429)
+	cs := pool.ChannelStats()
+	if cs[model.ChannelOpencode].Cooling != 1 || cs[model.ChannelKilo].Cooling != 0 {
+		t.Fatalf("after opencode 429: opencode=%+v kilo=%+v", cs[model.ChannelOpencode], cs[model.ChannelKilo])
+	}
+	// 另一渠道不受影响：Take(kilo) 仍可拿到节点。
+	if _, err := pool.Take(context.Background(), model.ChannelKilo); err != nil {
+		t.Fatalf("Take(kilo) failed: %v", err)
+	}
+	// opencode 冷却后应换另一个节点。
+	next, err := pool.Take(context.Background(), model.ChannelOpencode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.Key() == first.Key() {
+		t.Fatalf("opencode picked cooling node again: %s", next.Key())
+	}
+	// kilo 成功只影响 kilo。
+	pool.Report(first, model.ChannelKilo, 200)
+	cs = pool.ChannelStats()
+	if cs[model.ChannelKilo].Healthy != 1 || cs[model.ChannelOpencode].Healthy != 0 {
+		t.Fatalf("after kilo 200: opencode=%+v kilo=%+v", cs[model.ChannelOpencode], cs[model.ChannelKilo])
+	}
+}
+
+func TestRefreshRequiresHealthyForEveryChannel(t *testing.T) {
+	path := writeSubscription(t, "127.0.0.1:9001\n")
+	pool := New([]string{path}, 0, 0, model.StrategyFillFirst, nil)
+	pool.skipProbe = true
+	pool.SetProbeTargets([]model.ProbeTarget{
+		{Channel: model.ChannelOpencode},
+		{Channel: model.ChannelKilo},
+	})
+	if err := pool.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Shutdown)
+
+	node := pool.entries[0]
+	key := node.Key()
+	pool.mu.Lock()
+	pool.states[stateKey{channel: model.ChannelOpencode, key: key}] = &nodeState{healthy: true, known: true}
+	pool.states[stateKey{channel: model.ChannelKilo, key: key}] = &nodeState{known: true}
+	pool.mu.Unlock()
+
+	if err := os.WriteFile(path, []byte("127.0.0.1:9001\n127.0.0.1:9002\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// kilo 下没有健康节点（新增节点 skipProbe 不能探测）→ 保留旧池。
+	pool.refreshSubscription(context.Background())
+	if len(pool.entries) != 1 {
+		t.Fatalf("refresh should keep old pool when one channel has 0 healthy, got %d entries", len(pool.entries))
+	}
+
+	// 让 kilo 也有健康节点后，刷新应切换到 2 个节点。
+	pool.mu.Lock()
+	pool.states[stateKey{channel: model.ChannelKilo, key: key}] = &nodeState{healthy: true, known: true}
+	pool.mu.Unlock()
+	pool.refreshSubscription(context.Background())
+	if len(pool.entries) != 2 {
+		t.Fatalf("refresh should switch after all channels healthy, got %d entries", len(pool.entries))
+	}
+	cs := pool.ChannelStats()
+	if cs[model.ChannelOpencode].Healthy < 1 || cs[model.ChannelKilo].Healthy < 1 {
+		t.Fatalf("channel stats after refresh = %+v", cs)
 	}
 }

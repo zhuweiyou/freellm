@@ -17,9 +17,9 @@ const defaultResponseHeaderTimeout = 300 * time.Second
 // pool module implements it structurally; channels never import proxypool.
 type NodePool interface {
 	Retry() int
-	Take(ctx context.Context) (model.Dialer, error)
+	Take(ctx context.Context, channel string) (model.Dialer, error)
 	RecordCall(model.Dialer)
-	Report(model.Dialer, int)
+	Report(node model.Dialer, channel string, status int)
 }
 
 // AttemptFunc performs one HTTP attempt through a selected node.
@@ -27,9 +27,9 @@ type AttemptFunc func(ctx context.Context, node model.Dialer, req *http.Request)
 
 // NewHTTPClient builds a node-aware HTTP client with the same retry policy used
 // by all channels: 403/429/5xx switch nodes and retry, other statuses pass through.
-func NewHTTPClient(pool NodePool, connectTimeout time.Duration) *http.Client {
+func NewHTTPClient(pool NodePool, connectTimeout time.Duration, channel string) *http.Client {
 	return &http.Client{
-		Transport: &nodeRoundTripper{pool: pool, connectTimeout: connectTimeout},
+		Transport: &nodeRoundTripper{pool: pool, connectTimeout: connectTimeout, channel: channel},
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
@@ -39,10 +39,11 @@ func NewHTTPClient(pool NodePool, connectTimeout time.Duration) *http.Client {
 type nodeRoundTripper struct {
 	pool           NodePool
 	connectTimeout time.Duration
+	channel        string
 }
 
 func (t *nodeRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
-	return Do(t.pool, req, func(_ context.Context, node model.Dialer, req *http.Request) (*http.Response, error) {
+	return Do(t.pool, req, t.channel, func(_ context.Context, node model.Dialer, req *http.Request) (*http.Response, error) {
 		connectTimeout := t.connectTimeout
 		if connectTimeout <= 0 {
 			connectTimeout = 10 * time.Second
@@ -61,7 +62,7 @@ func (t *nodeRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) 
 
 // Do runs one request across up to pool.Retry() nodes. The request body is
 // buffered once so every retry gets a fresh reader.
-func Do(pool NodePool, req *http.Request, attempt AttemptFunc) (*http.Response, error) {
+func Do(pool NodePool, req *http.Request, channel string, attempt AttemptFunc) (*http.Response, error) {
 	body, err := readBody(req)
 	if err != nil {
 		return nil, err
@@ -74,18 +75,18 @@ func Do(pool NodePool, req *http.Request, attempt AttemptFunc) (*http.Response, 
 	var lastErr error
 	var lastResponse *http.Response
 	for i := 0; i < attempts; i++ {
-		node, err := pool.Take(req.Context())
+		node, err := pool.Take(req.Context(), channel)
 		if err != nil {
 			return nil, err
 		}
 		response, err := attempt(req.Context(), node, cloneRequest(req, body))
 		pool.RecordCall(node)
 		if err != nil {
-			pool.Report(node, http.StatusBadGateway)
+			pool.Report(node, channel, http.StatusBadGateway)
 			lastErr = err
 			continue
 		}
-		pool.Report(node, response.StatusCode)
+		pool.Report(node, channel, response.StatusCode)
 		switch {
 		case response.StatusCode >= 200 && response.StatusCode < 300:
 			return response, nil

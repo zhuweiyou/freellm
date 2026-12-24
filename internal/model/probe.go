@@ -7,6 +7,7 @@ import (
 
 // ProbeTarget 是一个节点要被判定为「对某个已启用渠道健康」必须能连到的上游端点。
 type ProbeTarget struct {
+	Channel    string // 所属渠道（model.ChannelOpencode / model.ChannelKilo）
 	Addr       string // host:port
 	ServerName string // TLS SNI
 	Insecure   bool

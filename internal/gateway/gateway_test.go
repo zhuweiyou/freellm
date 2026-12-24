@@ -26,7 +26,13 @@ func (f fakeChannel) Handler() http.Handler { return f.handler }
 type fakeStats struct{}
 
 func (fakeStats) Stats() (total, healthy, cooling, unknown int) { return 3, 2, 1, 0 }
-func (fakeStats) Strategy() string                              { return "round-robin" }
+func (fakeStats) ChannelStats() map[string]model.HealthStats {
+	return map[string]model.HealthStats{
+		"opencode": {Total: 3, Healthy: 2, Cooling: 1},
+		"kilo":     {Total: 3, Healthy: 3},
+	}
+}
+func (fakeStats) Strategy() string { return "round-robin" }
 
 func testGateway(t *testing.T, hit *string) *Gateway {
 	t.Helper()
@@ -170,5 +176,33 @@ func TestPrefixedModelsAndChatRouting(t *testing.T) {
 	post("k1")
 	if hit != "kilo" || gotModel != "k1" {
 		t.Errorf("backward-compatible k1 routed to %q model %q", hit, gotModel)
+	}
+}
+
+func TestPoolHealthIncludesPerChannelStats(t *testing.T) {
+	var hit string
+	g := testGateway(t, &hit)
+	rec := httptest.NewRecorder()
+	g.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/freellm/health", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("health status=%d", rec.Code)
+	}
+	var body struct {
+		Nodes    map[string]int            `json:"nodes"`
+		Channels map[string]map[string]int `json:"channels"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Nodes["total"] != 3 || body.Nodes["healthy"] != 2 {
+		t.Errorf("nodes = %v", body.Nodes)
+	}
+	oc := body.Channels["opencode"]
+	if oc["total"] != 3 || oc["healthy"] != 2 || oc["cooling"] != 1 {
+		t.Errorf("opencode channel = %v", oc)
+	}
+	kilo := body.Channels["kilo"]
+	if kilo["total"] != 3 || kilo["healthy"] != 3 {
+		t.Errorf("kilo channel = %v", kilo)
 	}
 }

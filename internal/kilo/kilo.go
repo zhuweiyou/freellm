@@ -90,7 +90,11 @@ func (g *Gateway) Handler() http.Handler {
 	return router
 }
 
-func (g *Gateway) headers() map[string]string {
+func (g *Gateway) headers() map[string]string { return kiloHeaders(g.machineID) }
+
+// kiloHeaders 生成真实 kilo 请求与主动探测共用的请求头；machineID 进程内
+// 稳定，taskid / projectid 每个请求随机。
+func kiloHeaders(machineID string) map[string]string {
 	return map[string]string{
 		"authorization":         "Bearer " + anonymousToken,
 		"content-type":          "application/json",
@@ -99,7 +103,7 @@ func (g *Gateway) headers() map[string]string {
 		"http-referer":          "https://kilo.ai/",
 		"x-title":               "Kilo Code",
 		"x-kilocode-editorname": editorName,
-		"x-kilocode-machineid":  g.machineID,
+		"x-kilocode-machineid":  machineID,
 		"x-kilocode-taskid":     randid.UUIDv4(),
 		"x-kilocode-projectid":  randid.RandomHex(20),
 	}
