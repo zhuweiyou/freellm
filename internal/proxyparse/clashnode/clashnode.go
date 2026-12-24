@@ -1,5 +1,5 @@
 // Package clashnode 把 Clash.Meta 风格的节点 map 交给 mihomo 内核，并包成
-// model.Dialer；Surge / Quantumult X / sing-box / ssd 解析共用这一条路径。
+// model.Dialer；Surge、Quantumult X、sing-box、ssd 解析共用这一条路径。
 package clashnode
 
 import (
