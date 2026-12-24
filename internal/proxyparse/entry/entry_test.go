@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"io"
 	"net"
-	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -38,7 +37,7 @@ func startListener(t *testing.T, handle func(net.Conn)) (string, string) {
 		if err != nil {
 			return
 		}
-		defer conn.Close()
+		defer func() { _ = conn.Close() }()
 		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 		handle(conn)
 	}()
@@ -91,7 +90,7 @@ func TestEntryDialHTTPConnect(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	if _, err := conn.Write([]byte("ping")); err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +187,7 @@ func TestEntryDialSOCKS5WithAuth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	if _, err := conn.Write([]byte("pong")); err != nil {
 		t.Fatal(err)
 	}
@@ -208,5 +207,4 @@ func TestEntryDialUnsupportedScheme(t *testing.T) {
 	if _, err := e.Dial(ctx, "tcp", "example.com:443"); err == nil {
 		t.Fatal("expected unsupported scheme error")
 	}
-	_ = url.URL{}
 }

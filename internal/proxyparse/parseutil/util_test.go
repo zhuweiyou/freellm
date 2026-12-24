@@ -15,7 +15,8 @@ func TestParsePortAndHashAndBool(t *testing.T) {
 	if _, ok := ParsePort("70000"); ok {
 		t.Error("port 70000 should be invalid")
 	}
-	if HashKey("a") == HashKey("b") || HashKey("a") != HashKey("a") {
+	a1, a2, b := HashKey("a"), HashKey("a"), HashKey("b")
+	if a1 == b || a1 != a2 {
 		t.Error("HashKey unstable")
 	}
 	for s, want := range map[string]bool{"true": true, "1": true, "on": true, "false": false, "": false} {
