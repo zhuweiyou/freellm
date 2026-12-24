@@ -51,6 +51,31 @@ internal/
 `opencode.Gateway` / `kilo.Gateway` 结构化实现；`transport.NodePool` 由 `transport` 定义，`proxypool.Pool`
 结构化实现；`sidecar.Factory` 由 `sidecar` 定义，`cmd/freellm` 实现。具体实现通过 main 注入。
 
+### 订阅解析（`internal/proxyparse`）
+
+共享纯工具包（只依赖 `model` 与自身子包），把订阅正文转成 `model.Dialer`。外层 `subscription.go`
+先处理整段 base64，再按 `subscriptionParsers` 固定顺序尝试（结构化文档在前、分享链接在后、纯文本兜底）：
+
+| 子包 | 格式 | 说明 |
+| --- | --- | --- |
+| `clash` | Clash YAML `proxies:` | 交 mihomo `ParseProxy`；`dialer-proxy` 节点跳过 |
+| `ssd` | `ssd://base64(json)` | ss 节点；支持 obfs / v2ray-plugin |
+| `surge` | Surge `[Proxy]`（.conf 或裸行） | 只取 `[Proxy]` 段；忽略其它 section |
+| `quanx` | Quantumult X `[server_local]`/`[server_remote]`/`[server]` | 只解析内联节点行 |
+| `singbox` | sing-box JSON `outbounds`（对象或数组） | `selector`/`urltest`/`direct` 等内部类型静默跳过 |
+| `uri` | base64 / 明文 URI 列表 | http/https/socks5/socks5h 走 `entry`；其余交 mihomo `ConvertsV2Ray`；ss legacy 带 padding/含 `/` 先归一 |
+| `plain` | 纯文本 `IP:PORT[:USER:PASS]` / 轻协议 URI / base64 / 旧版兜底 | 输出 `entry.Entry` |
+
+- `entry`：轻协议出口（http/https/socks5/socks5h）与拨号；`clashnode`：Clash.Meta map → `mihomoNode`
+  （统一补 vmess `alterId`/`cipher`，失败即 skipped）；`parseutil`：共享小工具。
+- 每个格式子包统一 `Parse(text string) (nodes []model.Dialer, skipped int, ok bool)`，单测放在各自子包；
+  外层只保留 registry 调度测试。
+- 支持的协议：`entry` 覆盖 http/https/socks5/socks5h；mihomo 路径覆盖 ss、ssr、vmess、vless、trojan、
+  hysteria、hysteria2（含 `hy2`、`+realm`）、tuic、snell、anytls、mieru；Surge/QuanX/sing-box 的 http/socks5 也支持。
+- 明确跳过：Surge 的 `wireguard`/`masque`/`ssh`/`trust-tunnel`；QuanX `server_remote` 远程引用不递归拉取；
+  sing-box `endpoints`（wireguard/masque）与未知 transport；Clash `proxy-providers`；Loon/Surfboard/Shadowrocket 配置不识别。
+- 本地订阅：`file://` 或本地路径由 `proxypool/load.go` 读取后交给 `ParseSubscription`。
+
 ## 3. 运行模型（服务端 vs sidecar）
 
 - **服务端**（`cmd/freellm`，默认模式）：`config.Channels` 为空 ⇒ 挂**所有渠道**（opencode + kilo）。`server.go` 调
