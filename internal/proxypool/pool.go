@@ -1,5 +1,5 @@
 // Package proxypool 是「节点」的池层：装载订阅、健康探测、冷却与定时刷新，
-// 并按策略挑节点。订阅正文到 model.Dialer 的解析在子包 internal/proxypool/proxyparse。
+// 并按策略挑节点。订阅正文到 model.Dialer 的解析在共享包 internal/proxyparse。
 // 本包只依赖 model、proxyparse 子包与标准库；统计存储与日志通过包内最小接口
 // 由 app 注入。
 package proxypool

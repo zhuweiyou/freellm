@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/zhuweiyou/freellm/internal/model"
-	"github.com/zhuweiyou/freellm/internal/proxypool/proxyparse"
+	"github.com/zhuweiyou/freellm/internal/proxyparse"
 )
 
 func (p *Pool) load(ctx context.Context) error {

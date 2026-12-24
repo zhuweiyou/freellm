@@ -4,7 +4,7 @@
 
 ## 1. 这是什么
 
-`freellm` 是一个多渠道路由网关：把一个或多个 **Clash 订阅**解析成节点池，做健康检查与选路
+`freellm` 是一个多渠道路由网关：把一个或多个**订阅**（Clash YAML、Surge、Quantumult X、sing-box JSON、ssd://、base64 或明文 URI 列表、纯文本）解析成节点池，做健康检查与选路
 （`fill-first` / `round-robin`），再把 OpenAI / Anthropic 请求交给所选**渠道（channel）**的上游实现。
 
 渠道（channel）：
@@ -28,8 +28,13 @@ internal/
   httpx/                      # 纯 HTTP 小工具：WriteJSON/WriteError/BearerToken
   catalog/                    # 纯转换：ModelInfo → OpenAI /v1/models 行 / magpie 模型表
   transport/                  # 节点池 HTTP transport：NodePool 窄接口 + 换节点重试
+  proxyparse/                 # 订阅正文 → model.Dialer：按格式分子包，外层 registry 调度
+    clash/ uri/ surge/ quanx/ singbox/ ssd/  #  各格式解析器（统一 Parse(text) 签名）
+    entry/                    #   轻协议出口（http/https/socks5/socks5h）与拨号
+    clashnode/                #   Clash.Meta map → mihomoNode（mihomo 内核拨号）
+    plain/                    #   纯文本 IP:PORT、轻协议 URI、base64 兜底
+    parseutil/                #   共享小工具（CSV/端口/base64/hash 等）
   proxypool/                  # 节点池：装载订阅、健康检查/冷却/刷新/选路/统计
-    proxyparse/               #   子包：订阅正文解析 + 节点拨号（Entry / mihomoNode）
   opencode/                   # opencode 渠道：opencode2api 封装 + 内置模型表（models.go）
   kilo/                       # kilo 渠道：请求整形/SSE + 内置模型表（models.go）
   gateway/                    # 对外 HTTP：chi 路由、中间件、鉴权、模型合并、health
@@ -38,13 +43,40 @@ internal/
   archcheck/                  # 模块依赖守卫测试
 ```
 
-**依赖规则**：业务包只能依赖 `config`、`model`、`httpx`、`catalog`、`transport`、`randid` 这些共享/纯工具包；
-业务包之间禁止互相 import（同一业务域的子包算同域，如 `internal/proxypool/proxyparse` 归 proxypool）。
+**依赖规则**：业务包只能依赖 `config`、`model`、`httpx`、`catalog`、`transport`、`randid`、`proxyparse` 这些共享/纯工具包；
+业务包之间禁止互相 import（业务包内部的子包算同域，可在域内互相 import）。
 `cmd/freellm/main.go` 负责 flag 分发、共享日志与两种模式共用的组装（pool + 渠道 + gateway），`server.go` / `magpiesidecar.go` 各管一个 HTTP server 生命周期。
 
 **模块协作方式**：接口由消费方在本包定义，不集中放共享 interface 包。例如 `gateway.Channel` 由 `gateway` 定义，
 `opencode.Gateway` / `kilo.Gateway` 结构化实现；`transport.NodePool` 由 `transport` 定义，`proxypool.Pool`
 结构化实现；`sidecar.Factory` 由 `sidecar` 定义，`cmd/freellm` 实现。具体实现通过 main 注入。
+
+### 订阅解析（`internal/proxyparse`）
+
+共享纯工具包（只依赖 `model` 与自身子包），把订阅正文转成 `model.Dialer`。外层 `subscription.go`
+先处理整段 base64，再按 `subscriptionParsers` 固定顺序尝试（结构化文档在前、分享链接在后、纯文本兜底）：
+
+| 子包 | 格式 | 说明 |
+| --- | --- | --- |
+| `clash` | Clash YAML `proxies:` | 交 mihomo `ParseProxy`；`dialer-proxy` 节点跳过 |
+| `ssd` | `ssd://base64(json)` | ss 节点；支持 obfs、v2ray-plugin |
+| `surge` | Surge `[Proxy]`（.conf 或裸行） | 只取 `[Proxy]` 段；忽略其它 section |
+| `quanx` | Quantumult X `[server_local]`/`[server_remote]`/`[server]` | 只解析内联节点行 |
+| `singbox` | sing-box JSON `outbounds`（对象或数组） | `selector`/`urltest`/`direct` 等内部类型静默跳过 |
+| `uri` | base64 或明文 URI 列表 | http/https/socks5/socks5h 走 `entry`；其余交 mihomo `ConvertsV2Ray`；ss legacy 带 padding/含 `/` 先归一 |
+| `plain` | 纯文本 `IP:PORT[:USER:PASS]`、轻协议 URI、base64 | 输出 `entry.Entry` |
+
+- `entry`：轻协议出口（http/https/socks5/socks5h）与拨号；`clashnode`：Clash.Meta map → `mihomoNode`
+  （统一补 vmess `alterId`/`cipher`，失败即 skipped）；`parseutil`：共享小工具。
+- 每个格式子包统一 `Parse(text string) (nodes []model.Dialer, skipped int, ok bool)`，单测放在各自子包；
+  外层只保留 registry 调度测试。
+- 支持的协议：`entry` 覆盖 http/https/socks5/socks5h；mihomo 路径覆盖 ss、ssr、vmess、vless、trojan、
+  hysteria、hysteria2（含 `hy2`、`+realm`）、tuic、snell、anytls、mieru；Surge 的 ssh、ss+shadow-tls 插件、
+  sing-box 的 http+TLS（映射成 `https` Entry）也已支持；Surge/QuanX/sing-box 的 http/socks5 也支持。
+- 明确跳过：Surge 的 `wireguard`/`masque`/`trust-tunnel`，以及带 `underlying-proxy`（链式中转）的节点；
+  QuanX `server_remote` 远程引用不递归拉取；sing-box `endpoints`（wireguard/masque）与未知 transport；
+  Clash `proxy-providers`；Loon/Surfboard/Shadowrocket 配置不识别。
+- 本地订阅：`file://` 或本地路径由 `proxypool/load.go` 读取后交给 `ParseSubscription`。
 
 ## 3. 运行模型（服务端 vs sidecar）
 
@@ -123,7 +155,7 @@ internal/
 | --- | --- |
 | `listen` | 监听地址 |
 | `server_keys` | 客户端 Key（多个） |
-| `subscriptions` | Clash 订阅地址/本地路径（可多个） |
+| `subscriptions` | 订阅地址/本地路径（可多个）：Clash YAML、Surge、Quantumult X、sing-box JSON、ssd://、base64 或明文 URI 列表、纯文本 |
 | `strategy` | `fill-first` / `round-robin` |
 | `retry` | 单请求最多尝试节点数 |
 | `health_check_interval` / `subscription_refresh_interval` | 健康检查 / 订阅刷新间隔，Go duration 字符串（如 `"10m"` / `"30m"`），`"0s"` 关闭 |
@@ -159,7 +191,7 @@ TOML 解码并拒绝未识别字段，写错字段会报错。
   仓库根 `bin/` 和 `PATH`。
 - `models.mjs`：只有 `read(control, channel)`，`fetch` 控制端的 `/models?channel=...` 并原样返回 Go 生成的
   magpie 模型表。**没有任何模型名/上下文/形状逻辑**（数据在各渠道 `models.go`，形状转换在 `internal/catalog`）。
-- 账号 = 一个 Clash 订阅；`auth.methods[0]` 是 keyless 的订阅输入 + 策略选择，无 channel 选择。
+- 账号 = 一个订阅（Clash YAML、Surge、Quantumult X、sing-box、ssd://、URI 列表、纯文本）；`auth.methods[0]` 是 keyless 的订阅输入 + 策略选择，无 channel 选择。
 
 ## 10. 构建 / 测试
 

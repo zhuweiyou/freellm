@@ -2,6 +2,7 @@ package proxypool
 
 import (
 	"context"
+	"encoding/base64"
 	"os"
 	"path/filepath"
 	"testing"
@@ -28,6 +29,30 @@ func startTestPool(t *testing.T, path string, strategy model.Strategy) *Pool {
 	}
 	t.Cleanup(pool.Shutdown)
 	return pool
+}
+
+// 本地 .txt 文件里是整段 base64 的 URI 列表（混合 http 与 vless）也要能加载。
+func TestPoolLoadsBase64TxtSubscriptionFile(t *testing.T) {
+	raw := "http://user:pass@127.0.0.1:8080\n" +
+		"vless://11111111-1111-1111-1111-111111111111@example.com:443?encryption=none&security=tls&sni=example.com&type=tcp#jp"
+	encoded := base64.StdEncoding.EncodeToString([]byte(raw))
+	pool := startTestPool(t, writeSubscription(t, encoded), model.StrategyFillFirst)
+
+	total, _, _, unknown := pool.Stats()
+	if total != 2 || unknown != 2 {
+		t.Fatalf("stats total=%d unknown=%d, want 2/2", total, unknown)
+	}
+	nodes := pool.Nodes("all")
+	if len(nodes) != 2 {
+		t.Fatalf("nodes = %d, want 2", len(nodes))
+	}
+	kinds := map[string]int{}
+	for _, n := range nodes {
+		kinds[n.Kind]++
+	}
+	if kinds["http"] != 1 || kinds["vless"] != 1 {
+		t.Errorf("kinds = %v, want http=1 vless=1", kinds)
+	}
 }
 
 func TestPoolFillFirstAndCooldown(t *testing.T) {

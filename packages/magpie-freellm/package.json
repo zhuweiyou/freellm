@@ -1,7 +1,7 @@
 {
   "name": "magpie-freellm",
   "version": "0.4.0",
-  "description": "magpie provider plugin: one Clash subscription per account over two channels (opencode / kilo), backed by the freellm Go binary",
+  "description": "magpie provider plugin: one subscription per account (Clash YAML, Surge, Quantumult X, sing-box, ssd, URI list, or plain text) over two channels (opencode / kilo), backed by the freellm Go binary",
   "type": "module",
   "main": "./index.mjs",
   "exports": "./index.mjs",
@@ -18,6 +18,11 @@
     "freellm",
     "kilo",
     "clash",
+    "surge",
+    "quantumultx",
+    "singbox",
+    "vless",
+    "subscription",
     "magpie-plugin"
   ],
   "license": "MIT",
@@ -38,8 +43,8 @@
   "magpie": {
     "name": "FreeLLM",
     "summary": {
-      "en": "Use Clash subscriptions as magpie accounts over two channels: opencode and kilo.",
-      "zh": "把 Clash 订阅作为 magpie 账号使用，支持 opencode 与 kilo 两个渠道。"
+      "en": "Use Clash, Surge, Quantumult X, sing-box, or URI subscriptions as magpie accounts over two channels: opencode and kilo.",
+      "zh": "把 Clash、Surge、Quantumult X、sing-box、URI 订阅作为 magpie 账号使用，支持 opencode 与 kilo 两个渠道。"
     }
   },
   "repository": {

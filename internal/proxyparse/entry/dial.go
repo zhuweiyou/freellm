@@ -1,4 +1,4 @@
-package proxyparse
+package entry
 
 import (
 	"bufio"
