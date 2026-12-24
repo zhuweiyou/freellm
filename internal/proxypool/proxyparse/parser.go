@@ -84,7 +84,7 @@ func normalize(s string) string {
 // decodeWholeBase64 处理整段被 base64 包裹的订阅。
 func decodeWholeBase64(s string) (string, bool) {
 	compact := strings.Join(strings.Fields(s), "")
-	if compact == "" || strings.ContainsAny(compact, "://") {
+	if compact == "" || strings.Contains(compact, "://") {
 		return "", false
 	}
 	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {

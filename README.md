@@ -1,6 +1,6 @@
 # freellm
 
-把 **Clash 订阅**变成一个 OpenAI / Anthropic 兼容的免费模型 API。一个进程同时提供两个渠道：
+把**订阅**（Clash YAML、base64 / 明文 URI 列表或纯文本节点）变成一个 OpenAI / Anthropic 兼容的免费模型 API。一个进程同时提供两个渠道：
 
 - **opencode**（opencode.ai 免费通道）
 - **kilo**（Kilo AI Gateway 匿名免费通道）
@@ -52,7 +52,7 @@ magpie plugin add ./packages/magpie-freellm
 装好后在 magpie 里打开 **供应商 → 添加供应商 → 来自插件**，能看到 **FreeLLM OpenCode** 和 **FreeLLM Kilo** 两个供应商；选择其中一个添加账号（填订阅）即可。
 
 - 在哪个供应商下添加账号，就用哪个渠道
-- 账号凭据填 **Clash 订阅地址**（支持 `http(s)://` 或本地 yml 路径）
+- 账号凭据填 **订阅地址**（Clash YAML、base64 / 明文 URI 列表如 vless / vmess / trojan / ss / hysteria2 等，或纯文本 `IP:PORT`；支持 `http(s)://`、`file://` 或本地路径）
 - 下一步选网关策略：填充优先（默认）或轮询
 - 每个订阅 = 一个独立账号，账号之间由 magpie 负责路由和切换
 - 同一个订阅可以同时加到两个渠道，互不影响
@@ -76,7 +76,7 @@ cp config.example.toml config.toml
 ```toml
 listen = "127.0.0.1:8090"
 server_keys = ["换成你自己的key"]
-subscriptions = ["你的 Clash 订阅地址或本地 yml 路径"]
+subscriptions = ["你的订阅地址或本地路径"]
 channels = ["opencode", "kilo"]
 strategy = "fill-first"
 retry = 3
@@ -88,7 +88,7 @@ log_level = "info"
 
 - `listen`：监听地址，默认 `127.0.0.1:8090`
 - `server_keys`：客户端访问用的 Key，可填多个；必填
-- `subscriptions`：Clash 订阅地址，支持 `https://`、`http://`、`file://` 或本地路径，可填多个；必填
+- `subscriptions`：订阅地址，支持 Clash YAML、base64 / 明文 URI 列表（vless / vmess / trojan / ss / hysteria2 等）或纯文本 `IP:PORT`，`https://`、`http://`、`file://` 或本地路径均可，可填多个；必填
 - `channels`：要挂载的渠道，取值 `opencode` / `kilo`（可只填一个来只开单渠道）；不填或留空数组 = 两个渠道全开
 - `strategy`：`fill-first`（默认，固定节点直到失败）或 `round-robin`（每次换节点）
 - `retry`：单请求最多尝试节点数，`1-20`，默认 `3`

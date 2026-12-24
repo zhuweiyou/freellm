@@ -1,7 +1,6 @@
-# Base64 / URI 订阅兼容支持（计划，未开始）
+# Base64 / URI 订阅兼容支持（已实现）
 
-> 状态：**只写计划，暂不实现**（等确认后再做）。
-> 分支：`feat/uri-subscription-support`（基于 main `684e3a7`）
+> 状态：**已实现**（分支 `feat/uri-subscription-support`，基于 main `26f03ca`）。
 > 触发样例：
 > - `https://raw.githubusercontent.com/zhuhaiuk/free-nodes/main/nodes.txt`（base64 的 25 行 URI：11 https、5 socks5、7 vless、1 vmess、1 hysteria2）
 > - `https://raw.githubusercontent.com/Pawdroid/Free-servers/main/sub`（base64 的 11 行 `vless://`）

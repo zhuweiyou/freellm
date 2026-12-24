@@ -4,7 +4,7 @@
 
 ## 1. 这是什么
 
-`freellm` 是一个多渠道路由网关：把一个或多个 **Clash 订阅**解析成节点池，做健康检查与选路
+`freellm` 是一个多渠道路由网关：把一个或多个**订阅**（Clash YAML、base64 / 明文 URI 列表或纯文本）解析成节点池，做健康检查与选路
 （`fill-first` / `round-robin`），再把 OpenAI / Anthropic 请求交给所选**渠道（channel）**的上游实现。
 
 渠道（channel）：
@@ -123,7 +123,7 @@ internal/
 | --- | --- |
 | `listen` | 监听地址 |
 | `server_keys` | 客户端 Key（多个） |
-| `subscriptions` | Clash 订阅地址/本地路径（可多个） |
+| `subscriptions` | 订阅地址/本地路径（可多个）：Clash YAML、base64/明文 URI 列表或纯文本 |
 | `strategy` | `fill-first` / `round-robin` |
 | `retry` | 单请求最多尝试节点数 |
 | `health_check_interval` / `subscription_refresh_interval` | 健康检查 / 订阅刷新间隔，Go duration 字符串（如 `"10m"` / `"30m"`），`"0s"` 关闭 |
@@ -159,7 +159,7 @@ TOML 解码并拒绝未识别字段，写错字段会报错。
   仓库根 `bin/` 和 `PATH`。
 - `models.mjs`：只有 `read(control, channel)`，`fetch` 控制端的 `/models?channel=...` 并原样返回 Go 生成的
   magpie 模型表。**没有任何模型名/上下文/形状逻辑**（数据在各渠道 `models.go`，形状转换在 `internal/catalog`）。
-- 账号 = 一个 Clash 订阅；`auth.methods[0]` 是 keyless 的订阅输入 + 策略选择，无 channel 选择。
+- 账号 = 一个订阅（Clash YAML / base64 或明文 URI 列表 / 纯文本）；`auth.methods[0]` 是 keyless 的订阅输入 + 策略选择，无 channel 选择。
 
 ## 10. 构建 / 测试
 

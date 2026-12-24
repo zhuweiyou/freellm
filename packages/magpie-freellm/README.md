@@ -1,6 +1,6 @@
 # magpie-freellm
 
-把 **Clash 订阅**变成 [magpie](https://usemagpie.ai) 的免费模型供应商，支持两个渠道：
+把**订阅**（Clash YAML、base64 / 明文 URI 列表或纯文本）变成 [magpie](https://usemagpie.ai) 的免费模型供应商，支持两个渠道：
 
 - **FreeLLM OpenCode** — opencode.ai 免费通道
 - **FreeLLM Kilo** — Kilo AI Gateway 匿名免费通道
@@ -18,7 +18,7 @@ magpie plugin add magpie-freellm
 
 1. 在 magpie 中打开 **供应商 → 添加供应商 → 来自插件**
 2. 选择 **FreeLLM OpenCode** 或 **FreeLLM Kilo**
-3. 填写 Clash 订阅地址（支持 `http(s)://` 或本地 yml 路径）
+3. 填写订阅地址（Clash YAML、base64 / 明文 URI 列表如 vless / vmess / trojan / ss / hysteria2 等，或纯文本；支持 `http(s)://`、`file://` 或本地路径）
 4. 选择网关策略：填充优先（`fill-first`，默认）或轮询（`round-robin`）
 
 每个订阅 = 一个独立账号，账号之间由 magpie 负责路由和切换；同一个订阅可以同时加到两个渠道，
