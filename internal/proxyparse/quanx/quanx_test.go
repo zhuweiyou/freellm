@@ -81,3 +81,34 @@ func TestParseSubscriptionQuanXBase64AndSkipped(t *testing.T) {
 		t.Errorf("kind = %q, want ss", kinds[0])
 	}
 }
+
+func TestParseQuanXMoreBranches(t *testing.T) {
+	body := strings.Join([]string{
+		"[server_local]",
+		"http=192.0.2.30:8443, username=u, password=p, over-tls=true, tls-host=proxy.example.com, tls-verification=false, tag=QX-HTTPS",
+		"socks5=192.0.2.31:1080, username=u, password=p, over-tls=true, tls-verification=false, tag=QX-SOCKS-TLS",
+		"trojan=192.0.2.32:443, password=secret, tls-host=t.example.com, tls-verification=false",
+		"[server_remote]",
+		"shadowsocks=192.0.2.33:8388, method=aes-256-gcm, password=pwd, tag=QX-REMOTE",
+	}, "\n")
+	nodes, skipped, ok := Parse(body)
+	if !ok {
+		t.Fatal("quanx.Parse ok=false")
+	}
+	if skipped != 0 {
+		t.Errorf("skipped = %d, want 0", skipped)
+	}
+	wantKinds := []string{"http", "socks5", "trojan", "ss"}
+	got := nodeKinds(nodes)
+	if len(got) != len(wantKinds) {
+		t.Fatalf("kinds = %v, want %v", got, wantKinds)
+	}
+	for i, want := range wantKinds {
+		if got[i] != want {
+			t.Errorf("node[%d] kind = %q, want %q", i, got[i], want)
+		}
+	}
+	if label := nodes[2].Label(); !strings.Contains(label, "192.0.2.32:443") {
+		t.Errorf("untagged node label = %q, want host:port fallback", label)
+	}
+}

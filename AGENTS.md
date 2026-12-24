@@ -71,9 +71,11 @@ internal/
 - 每个格式子包统一 `Parse(text string) (nodes []model.Dialer, skipped int, ok bool)`，单测放在各自子包；
   外层只保留 registry 调度测试。
 - 支持的协议：`entry` 覆盖 http/https/socks5/socks5h；mihomo 路径覆盖 ss、ssr、vmess、vless、trojan、
-  hysteria、hysteria2（含 `hy2`、`+realm`）、tuic、snell、anytls、mieru；Surge/QuanX/sing-box 的 http/socks5 也支持。
-- 明确跳过：Surge 的 `wireguard`/`masque`/`ssh`/`trust-tunnel`；QuanX `server_remote` 远程引用不递归拉取；
-  sing-box `endpoints`（wireguard/masque）与未知 transport；Clash `proxy-providers`；Loon/Surfboard/Shadowrocket 配置不识别。
+  hysteria、hysteria2（含 `hy2`、`+realm`）、tuic、snell、anytls、mieru；Surge 的 ssh、ss+shadow-tls 插件、
+  sing-box 的 http+TLS（映射成 `https` Entry）也已支持；Surge/QuanX/sing-box 的 http/socks5 也支持。
+- 明确跳过：Surge 的 `wireguard`/`masque`/`trust-tunnel`，以及带 `underlying-proxy`（链式中转）的节点；
+  QuanX `server_remote` 远程引用不递归拉取；sing-box `endpoints`（wireguard/masque）与未知 transport；
+  Clash `proxy-providers`；Loon/Surfboard/Shadowrocket 配置不识别。
 - 本地订阅：`file://` 或本地路径由 `proxypool/load.go` 读取后交给 `ParseSubscription`。
 
 ## 3. 运行模型（服务端 vs sidecar）

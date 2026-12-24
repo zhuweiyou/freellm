@@ -87,3 +87,31 @@ func TestParseSubscriptionSurgeRawLines(t *testing.T) {
 		t.Errorf("kinds = %v", kinds)
 	}
 }
+
+func TestParseSurgeMoreBranches(t *testing.T) {
+	body := strings.Join([]string{
+		"Custom = custom, legacy.example.com, 8388, aes-256-gcm, pwd, https://example.com/module.js, obfs=http, obfs-host=cdn.example.com",
+		"VLESS-GRPC = vless, vless.example.com, 443, username=11111111-1111-1111-1111-111111111111, tls=true, sni=vless.example.com, grpc=true, grpc-service-name=svc",
+		"VLESS-XHTTP = vless, vless.example.com, 443, username=11111111-1111-1111-1111-111111111111, tls=true, sni=vless.example.com, xhttp=true, xhttp-path=/xh, xhttp-host=cdn.example.com, xhttp-mode=auto",
+		"VMESS-UP = vmess, vmess.example.com, 443, username=11111111-1111-1111-1111-111111111111, ws=true, ws-http-upgrade=true, ws-path=/up, tls=true, sni=cdn.example.com",
+		"SS-BAD-SHADOWTLS = ss, 192.0.2.20, 8388, encrypt-method=aes-256-gcm, password=pwd, shadow-tls-sni=www.example.com",
+		"QUOTED = vmess, q.example.com, 443, username=11111111-1111-1111-1111-111111111111, ws-headers=\"Host:a.com, b\"",
+	}, "\n")
+	nodes, skipped, ok := Parse(body)
+	if !ok {
+		t.Fatal("surge.Parse ok=false")
+	}
+	if skipped != 1 {
+		t.Errorf("skipped = %d, want 1", skipped)
+	}
+	wantKinds := []string{"ss", "vless", "vless", "vmess", "vmess"}
+	got := nodeKinds(nodes)
+	if len(got) != len(wantKinds) {
+		t.Fatalf("kinds = %v, want %v", got, wantKinds)
+	}
+	for i, want := range wantKinds {
+		if got[i] != want {
+			t.Errorf("node[%d] kind = %q, want %q", i, got[i], want)
+		}
+	}
+}

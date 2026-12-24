@@ -1,16 +1,12 @@
-// Package plain 解析纯文本 / 单行 http(s)/socks URI / 整段 base64 / 旧版
-// Clash-http/socks / sing-box(http/socks) 这些轻量订阅正文。
+// Package plain 解析纯文本 / 轻协议 URI / 整段 base64 订阅正文（http/https/socks5/socks5h）。
 package plain
 
 import (
 	"encoding/base64"
-	"encoding/json"
 	"net/url"
-	"strconv"
 	"strings"
 
-	"gopkg.in/yaml.v3"
-
+	"github.com/zhuweiyou/freellm/internal/model"
 	"github.com/zhuweiyou/freellm/internal/proxyparse/entry"
 )
 
@@ -21,19 +17,23 @@ var supported = map[string]bool{
 	"http": true, "https": true, "socks5": true, "socks5h": true,
 }
 
-// ParseContent 从订阅正文里解析出可用的 HTTP/SOCKS5 出口，返回 (entries, skipped)。
-// 支持：纯文本 IP:PORT[(:USER:PASS)]、URI 行、base64 包裹、Clash YAML、sing-box JSON。
-func ParseContent(raw string) ([]entry.Entry, int) {
+// Parse 解析纯文本 / 轻协议 URI / base64 包裹的轻协议列表，返回 dialers。
+func Parse(text string) ([]model.Dialer, int, bool) {
+	entries, skipped := parseContent(text)
+	if len(entries) == 0 && skipped == 0 {
+		return nil, 0, false
+	}
+	dialers := make([]model.Dialer, 0, len(entries))
+	for i := range entries {
+		dialers = append(dialers, &entries[i])
+	}
+	return dialers, skipped, true
+}
+
+func parseContent(raw string) ([]entry.Entry, int) {
 	content := Normalize(raw)
 	if decoded, ok := DecodeWholeBase64(content); ok {
 		content = decoded
-	}
-
-	// Clash YAML / sing-box JSON 都交给 yaml 解析（yaml 是 json 的超集）。
-	if LooksStructured(content) {
-		if entries, ok := parseStructured(content); ok {
-			return entries, 0
-		}
 	}
 
 	var entries []entry.Entry
@@ -60,7 +60,6 @@ func Normalize(s string) string {
 	return strings.TrimSpace(s)
 }
 
-// decodeWholeBase64 处理整段被 base64 包裹的订阅。
 // DecodeWholeBase64 尝试把整段 base64 订阅解成文本。
 func DecodeWholeBase64(s string) (string, bool) {
 	compact := strings.Join(strings.Fields(s), "")
@@ -93,95 +92,6 @@ func isMostlyPrintable(s string) bool {
 	return float64(printable)/float64(len(s)) > 0.9
 }
 
-// LooksStructured 判断正文是否像 Clash YAML / sing-box JSON。
-func LooksStructured(s string) bool {
-	t := strings.TrimSpace(s)
-	return strings.HasPrefix(t, "{") || strings.HasPrefix(t, "[") ||
-		strings.HasPrefix(t, "proxies:") || strings.Contains(t, "\nproxies:")
-}
-
-type clashDoc struct {
-	Proxies []struct {
-		Name     string `yaml:"name"`
-		Type     string `yaml:"type"`
-		Server   string `yaml:"server"`
-		Port     any    `yaml:"port"`
-		Username string `yaml:"username"`
-		Password string `yaml:"password"`
-	} `yaml:"proxies"`
-}
-
-type singboxDoc struct {
-	Outbounds []struct {
-		Type       string `json:"type" yaml:"type"`
-		Server     string `json:"server" yaml:"server"`
-		ServerPort any    `json:"server_port" yaml:"server_port"`
-		Username   string `json:"username" yaml:"username"`
-		Password   string `json:"password" yaml:"password"`
-	} `json:"outbounds" yaml:"outbounds"`
-}
-
-func parseStructured(s string) ([]entry.Entry, bool) {
-	var clash clashDoc
-	if err := yaml.Unmarshal([]byte(s), &clash); err == nil && len(clash.Proxies) > 0 {
-		entries := make([]entry.Entry, 0, len(clash.Proxies))
-		for _, p := range clash.Proxies {
-			scheme := normalizeScheme(p.Type)
-			if scheme == "" || p.Server == "" {
-				continue
-			}
-			entries = append(entries, entry.Entry{Scheme: scheme, Host: p.Server, Port: anyPort(p.Port), User: p.Username, Pass: p.Password})
-		}
-		return entries, true
-	}
-
-	var sb singboxDoc
-	if err := json.Unmarshal([]byte(s), &sb); err == nil && len(sb.Outbounds) > 0 {
-		entries := make([]entry.Entry, 0, len(sb.Outbounds))
-		for _, o := range sb.Outbounds {
-			scheme := normalizeScheme(o.Type)
-			if scheme == "" || o.Server == "" {
-				continue
-			}
-			entries = append(entries, entry.Entry{Scheme: scheme, Host: o.Server, Port: anyPort(o.ServerPort), User: o.Username, Pass: o.Password})
-		}
-		return entries, true
-	}
-	return nil, false
-}
-
-func normalizeScheme(t string) string {
-	switch strings.ToLower(strings.TrimSpace(t)) {
-	case "http":
-		return "http"
-	case "https":
-		return "https"
-	case "socks", "socks5":
-		return "socks5"
-	case "socks5h":
-		return "socks5h"
-	default:
-		return ""
-	}
-}
-
-func anyPort(v any) string {
-	switch t := v.(type) {
-	case int:
-		return strconv.Itoa(t)
-	case int64:
-		return strconv.FormatInt(t, 10)
-	case uint64:
-		return strconv.FormatUint(t, 10)
-	case float64:
-		return strconv.Itoa(int(t))
-	case string:
-		return strings.TrimSpace(t)
-	default:
-		return ""
-	}
-}
-
 // ParseLine 解析单行纯文本出口或轻协议 URI。
 func ParseLine(line string) (entry.Entry, bool) {
 	if strings.Contains(line, "://") {
@@ -191,7 +101,7 @@ func ParseLine(line string) (entry.Entry, bool) {
 		}
 		scheme := strings.ToLower(u.Scheme)
 		if !supported[scheme] {
-			return entry.Entry{}, false // vmess/vless/trojan/ss 等先跳过
+			return entry.Entry{}, false
 		}
 		host := u.Hostname()
 		port := u.Port()

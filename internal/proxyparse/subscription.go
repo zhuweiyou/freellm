@@ -10,7 +10,6 @@ package proxyparse
 import (
 	"github.com/zhuweiyou/freellm/internal/model"
 	"github.com/zhuweiyou/freellm/internal/proxyparse/clash"
-	"github.com/zhuweiyou/freellm/internal/proxyparse/entry"
 	"github.com/zhuweiyou/freellm/internal/proxyparse/plain"
 	"github.com/zhuweiyou/freellm/internal/proxyparse/quanx"
 	"github.com/zhuweiyou/freellm/internal/proxyparse/singbox"
@@ -18,9 +17,6 @@ import (
 	"github.com/zhuweiyou/freellm/internal/proxyparse/surge"
 	"github.com/zhuweiyou/freellm/internal/proxyparse/uri"
 )
-
-// Entry 保持旧的导出名；实现见 entry 子包（http/https/socks5/socks5h 出口）。
-type Entry = entry.Entry
 
 type formatParser struct {
 	name  string
@@ -36,7 +32,7 @@ var subscriptionParsers = []formatParser{
 	{"quanx", quanx.Parse},
 	{"singbox", singbox.Parse},
 	{"uri", uri.Parse},
-	{"legacy", parseContentText},
+	{"plain", plain.Parse},
 }
 
 // ParseSubscription 把订阅正文变成出口列表。
@@ -51,21 +47,4 @@ func ParseSubscription(body []byte) ([]model.Dialer, int) {
 		}
 	}
 	return nil, 0
-}
-
-// ParseContent 保留旧的导出入口：只解析轻协议（http/https/socks5/socks5h）。
-func ParseContent(raw string) ([]Entry, int) {
-	return plain.ParseContent(raw)
-}
-
-func parseContentText(text string) ([]model.Dialer, int, bool) {
-	entries, skipped := plain.ParseContent(text)
-	if len(entries) == 0 && skipped == 0 {
-		return nil, 0, false
-	}
-	dialers := make([]model.Dialer, 0, len(entries))
-	for i := range entries {
-		dialers = append(dialers, &entries[i])
-	}
-	return dialers, skipped, true
 }

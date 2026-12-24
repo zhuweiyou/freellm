@@ -14,7 +14,7 @@ var surgeSupportedTypes = map[string]bool{
 	"ss": true, "custom": true, "vmess": true, "vless": true, "trojan": true,
 	"hysteria2": true, "hysteria": true, "tuic": true, "tuic-v5": true,
 	"snell": true, "socks5": true, "socks5-tls": true, "http": true, "https": true,
-	"anytls": true,
+	"anytls": true, "ssh": true,
 }
 
 // looksLikeSurge 判断正文是否像 Surge 配置或 [Proxy] 行列表：有 [Proxy] 段，
@@ -127,6 +127,11 @@ func parseSurgeLine(line string) (model.Dialer, bool) {
 		}
 	}
 
+	// 经另一个策略中转（underlying-proxy）的节点无法在本池里复现链路，跳过。
+	if _, chained := params["underlying-proxy"]; chained {
+		return nil, false
+	}
+
 	raw := map[string]any{
 		"name":   name,
 		"server": server,
@@ -155,7 +160,11 @@ func parseSurgeLine(line string) (model.Dialer, bool) {
 		if udp {
 			raw["udp"] = true
 		}
-		if obfs := params["obfs"]; obfs != "" {
+		if used, ok := applySurgeShadowTLS(raw, params); used {
+			if !ok {
+				return nil, false
+			}
+		} else if obfs := params["obfs"]; obfs != "" {
 			raw["plugin"] = "obfs"
 			opts := map[string]any{"mode": obfs}
 			if h := params["obfs-host"]; h != "" {
@@ -406,6 +415,17 @@ func parseSurgeLine(line string) (model.Dialer, bool) {
 			raw["udp"] = true
 		}
 
+	case "ssh":
+		raw["type"] = "ssh"
+		username := parseutil.FirstNonEmpty(params["username"], params["user"])
+		if username == "" {
+			username = ""
+		}
+		raw["username"] = username
+		if pw := params["password"]; pw != "" {
+			raw["password"] = pw
+		}
+
 	case "http", "https":
 		raw["type"] = "http"
 		if len(positional) > 0 {
@@ -464,4 +484,28 @@ func applySurgeWS(raw map[string]any, params map[string]string) {
 	}
 	raw["network"] = "ws"
 	raw["ws-opts"] = wsOpts
+}
+
+// applySurgeShadowTLS 把 Surge 的 shadow-tls-* 参数映射成 ss 的 shadow-tls 插件。
+// used=false 表示没有 ShadowTLS 参数；ok=false 表示参数不完整（节点计 skipped）。
+func applySurgeShadowTLS(raw map[string]any, params map[string]string) (used, ok bool) {
+	pass := params["shadow-tls-password"]
+	version := params["shadow-tls-version"]
+	sni := params["shadow-tls-sni"]
+	if pass == "" && version == "" && sni == "" {
+		return false, true
+	}
+	if pass == "" {
+		return true, false
+	}
+	opts := map[string]any{"password": pass}
+	if sni != "" {
+		opts["host"] = sni
+	}
+	if ver, verOK := parseutil.ParsePort(version); verOK {
+		opts["version"] = ver
+	}
+	raw["plugin"] = "shadow-tls"
+	raw["plugin-opts"] = opts
+	return true, true
 }

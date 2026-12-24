@@ -62,3 +62,52 @@ func TestParseSubscriptionSSDSkipsInvalidServer(t *testing.T) {
 		t.Fatalf("nodes=%d skipped=%d, want 1/1", len(nodes), skipped)
 	}
 }
+
+func TestParseSSDPluginsAndDefaults(t *testing.T) {
+	doc := `{
+  "airport": "TestAir",
+  "port": 8388,
+  "encryption": "aes-256-gcm",
+  "password": "pwd",
+  "udp": true,
+  "servers": [
+    {"server": "192.0.2.1", "remarks": "obfs", "plugin": "obfs-local", "plugin_options": "obfs=http;obfs-host=cdn.example.com"},
+    {"server": "192.0.2.2", "remarks": "v2ray", "plugin": "v2ray-plugin", "plugin_options": "mode=websocket;tls;host=cdn.example.com;path=/ws"}
+  ]
+}`
+	nodes, skipped, ok := Parse(encodeSSD(doc))
+	if !ok || len(nodes) != 2 || skipped != 0 {
+		t.Fatalf("ok=%v nodes=%d skipped=%d, want true/2/0", ok, len(nodes), skipped)
+	}
+	if kinds := nodeKinds(nodes); kinds[0] != "ss" || kinds[1] != "ss" {
+		t.Errorf("kinds = %v", kinds)
+	}
+}
+
+func TestParseSSDErrorsAndUnsupportedPlugin(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		want int
+	}{
+		{"bad base64", "ssd://!!!", 1},
+		{"bad json", "ssd://" + base64.StdEncoding.EncodeToString([]byte("not json")), 1},
+		{"unsupported plugin", encodeSSD(`{"servers":[{"server":"192.0.2.1","port":8388,"encryption":"aes-256-gcm","password":"pwd","plugin":"unknown-plugin"}]}`), 1},
+		{"empty servers", encodeSSD(`{"servers":[]}`), 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			nodes, skipped, ok := Parse(tc.body)
+			if !ok {
+				t.Fatal("ssd.Parse ok=false")
+			}
+			if len(nodes) != 0 || skipped != tc.want {
+				t.Fatalf("nodes=%d skipped=%d, want 0/%d", len(nodes), skipped, tc.want)
+			}
+		})
+	}
+}
+
+func encodeSSD(doc string) string {
+	return "ssd://" + base64.StdEncoding.EncodeToString([]byte(doc))
+}

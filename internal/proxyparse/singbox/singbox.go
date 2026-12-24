@@ -79,6 +79,9 @@ func convert(ob map[string]any, typ string) (model.Dialer, bool) {
 		switch typ {
 		case "http":
 			scheme = "http"
+			if tls := mapAt(ob, "tls"); tls != nil && boolField(tls["enabled"]) {
+				scheme = "https"
+			}
 		case "socks5h":
 			scheme = "socks5h"
 		}
@@ -393,7 +396,7 @@ func vmessCipher(security string) string {
 	case "aes-128-gcm":
 		return "aes-128-gcm"
 	case "chacha20-poly1305", "chacha20-ietf-poly1305":
-		return "chacha20-ietf-poly1305"
+		return "chacha20-poly1305"
 	case "none":
 		return "none"
 	case "zero":

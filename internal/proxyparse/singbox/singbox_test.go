@@ -88,3 +88,54 @@ func TestParseSubscriptionSingBoxArrayAndBase64(t *testing.T) {
 		t.Fatalf("base64 decoded: ok=%v nodes=%d skipped=%d", ok, len(nodes), skipped)
 	}
 }
+
+func TestParseSingBoxMoreFeatures(t *testing.T) {
+	doc := `{
+  "outbounds": [
+    {"type": "http", "tag": "https-proxy", "server": "192.0.2.30", "server_port": 8443, "username": "u", "password": "p", "tls": {"enabled": true, "server_name": "proxy.example.com"}},
+    {"type": "vless", "tag": "vless-reality", "server": "vless.example.com", "server_port": 443, "uuid": "11111111-1111-1111-1111-111111111111", "flow": "xtls-rprx-vision", "tls": {"enabled": true, "server_name": "www.example.com", "reality": {"enabled": true, "public_key": "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG", "short_id": "ab12"}, "utls": {"enabled": true, "fingerprint": "chrome"}}, "transport": {"type": "grpc", "service_name": "grpc-svc"}},
+    {"type": "vmess", "tag": "vmess-upgrade", "server": "vmess.example.com", "server_port": 443, "uuid": "11111111-1111-1111-1111-111111111111", "security": "chacha20-poly1305", "tls": {"enabled": true, "server_name": "cdn.example.com"}, "transport": {"type": "httpupgrade", "path": "/up", "host": "cdn.example.com"}},
+    {"type": "shadowsocks", "tag": "ss-obfs", "server": "ss.example.com", "server_port": 8388, "method": "aes-256-gcm", "password": "pwd", "plugin": "obfs-local", "plugin_opts": "obfs=http;obfs-host=cdn.example.com"},
+    {"type": "trojan", "tag": "trojan-ws", "server": "trojan.example.com", "server_port": 443, "password": "secret", "tls": {"enabled": true, "server_name": "trojan.example.com"}, "transport": {"type": "ws", "path": "/ws", "host": "cdn.example.com"}},
+    {"type": "hysteria2", "tag": "hy2-obfs", "server": "hy2.example.com", "server_port": 443, "password": "secret", "tls": {"enabled": true, "server_name": "hy2.example.com"}, "obfs": {"type": "salamander", "password": "obfs-pass"}},
+    {"type": "anytls", "tag": "anytls", "server": "anytls.example.com", "server_port": 443, "password": "secret", "tls": {"enabled": true, "server_name": "anytls.example.com"}},
+    {"type": "tuic", "tag": "tuic", "server": "tuic.example.com", "server_port": 443, "uuid": "11111111-1111-1111-1111-111111111111", "password": "secret", "congestion_control": "bbr", "udp_relay_mode": "native", "tls": {"enabled": true, "server_name": "tuic.example.com", "alpn": ["h3"]}},
+    {"type": "vless", "tag": "bad-transport", "server": "vless.example.com", "server_port": 443, "uuid": "11111111-1111-1111-1111-111111111111", "transport": {"type": "quic"}},
+    {"type": "shadowsocks", "tag": "bad-plugin", "server": "ss.example.com", "server_port": 8388, "method": "aes-256-gcm", "password": "pwd", "plugin": "unknown-plugin"},
+    {"type": "wireguard", "tag": "wg", "server": "wg.example.com", "server_port": 51820}
+  ]
+}`
+	nodes, skipped, ok := Parse(doc)
+	if !ok {
+		t.Fatal("singbox.Parse ok=false")
+	}
+	wantKinds := []string{"https", "vless", "vmess", "ss", "trojan", "hysteria2", "anytls", "tuic"}
+	got := nodeKinds(nodes)
+	if len(got) != len(wantKinds) {
+		t.Fatalf("kinds = %v (len %d), want %v", got, len(got), wantKinds)
+	}
+	for i, want := range wantKinds {
+		if got[i] != want {
+			t.Errorf("node[%d] kind = %q, want %q", i, got[i], want)
+		}
+	}
+	if skipped != 3 {
+		t.Errorf("skipped = %d, want 3 (bad transport, bad plugin, wireguard)", skipped)
+	}
+	if e, ok := nodes[0].(*entry.Entry); !ok || e.Scheme != "https" {
+		t.Errorf("http+tls node = %#v, want *entry.Entry scheme https", nodes[0])
+	}
+}
+
+func TestParseSingBoxMalformed(t *testing.T) {
+	for _, body := range []string{
+		`{bad`,
+		`{"outbounds":[]}`,
+		`[{"foo":"bar"}]`,
+		`{"foo":1}`,
+	} {
+		if _, _, ok := Parse(body); ok {
+			t.Errorf("Parse(%q) ok=true, want false", body)
+		}
+	}
+}

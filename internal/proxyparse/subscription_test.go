@@ -66,7 +66,7 @@ func TestParseSubscriptionSingBox(t *testing.T) {
 	if len(nodes) != 1 || skipped != 0 {
 		t.Fatalf("nodes=%d skipped=%d, want 1/0", len(nodes), skipped)
 	}
-	e, ok := nodes[0].(*Entry)
+	e, ok := nodes[0].(*entry.Entry)
 	if !ok || e.Scheme != "socks5" || e.Host != "127.0.0.1" || e.Port != "1080" || e.User != "u" || e.Pass != "p" {
 		t.Errorf("node = %#v", nodes[0])
 	}

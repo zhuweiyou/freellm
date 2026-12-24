@@ -25,7 +25,7 @@ func Parse(text string) (nodes []model.Dialer, skipped int, ok bool) {
 	if decoded, decodedOK := plain.DecodeWholeBase64(content); decodedOK {
 		content = decoded
 	}
-	if plain.LooksStructured(content) {
+	if looksStructured(content) {
 		return nil, 0, false
 	}
 
@@ -128,4 +128,10 @@ func normalizeSSLegacy(line string) string {
 		return line
 	}
 	return "ss://" + base64.RawURLEncoding.EncodeToString([]byte(userinfo)) + "@" + hostport + fragment
+}
+
+func looksStructured(s string) bool {
+	t := strings.TrimSpace(s)
+	return strings.HasPrefix(t, "{") || strings.HasPrefix(t, "[") ||
+		strings.HasPrefix(t, "proxies:") || strings.Contains(t, "\nproxies:")
 }
