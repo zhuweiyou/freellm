@@ -1,6 +1,6 @@
 # Base64 / URI 订阅兼容支持（已实现）
 
-> 状态：**已实现**（分支 `feat/uri-subscription-support`，基于 main `26f03ca`）。
+> 状态：**已实现**（分支 `feat/uri-subscription-support`，基于 main `26f03ca`）；后续在同一分支又补齐了 Surge / Quantumult X / sing-box / ssd，并把 `proxyparse` 移到 `internal/` 顶层拆成子包。
 > 触发样例：
 > - `https://raw.githubusercontent.com/zhuhaiuk/free-nodes/main/nodes.txt`（base64 的 25 行 URI：11 https、5 socks5、7 vless、1 vmess、1 hysteria2）
 > - `https://raw.githubusercontent.com/Pawdroid/Free-servers/main/sub`（base64 的 11 行 `vless://`）
@@ -17,14 +17,14 @@ freellm: no usable node in subscription (skipped 1 unsupported entries)
 两个原因，都是**我们程序这边**：
 
 1. **真 bug：base64 判断写错**
-   - `internal/proxypool/proxyparse/parser.go:87`：
+   - `internal/proxyparse/plain/plain.go（decodeWholeBase64）`：
      ```go
      if compact == "" || strings.ContainsAny(compact, "://") {
      ```
    - `strings.ContainsAny` 的第二个参数是**字符集合** `{':', '/'}`，不是子串；base64 字母表本身含 `/`（两条样例里都有），于是整段 base64 被误判成「含 :// 的 URL」而**跳过解码**。之后整段被当成一行，所以是 `skipped 1`（正确解码后应是 `skipped 11` / `skipped 25`）。
    - 应改为 `strings.Contains(compact, "://")`。
 2. **功能缺口：URI 回退只支持 http/socks5**
-   - `internal/proxypool/proxyparse/parser.go:211` 的 `supported` 只有 `http`、`https`、`socks5`、`socks5h`；`vless`/`vmess`/`trojan`/`ss`/`hysteria2` 等 URI 行被直接跳过。
+   - `internal/proxyparse/plain/plain.go（supported）` 的 `supported` 只有 `http`、`https`、`socks5`、`socks5h`；`vless`/`vmess`/`trojan`/`ss`/`hysteria2` 等 URI 行被直接跳过。
    - 这些协议目前只有 **Clash YAML**（`proxies:`）走 mihomo `adapter.ParseProxy` 才能解析。
    - 而 `base64(每行一条 vless://...)` 是很常见的 v2ray 通用订阅格式，期望兼容。
 
@@ -56,7 +56,7 @@ func ConvertsV2Ray(buf []byte) ([]map[string]any, error)
 1. **修 bug**
    - `parser.go:87`：`strings.ContainsAny(compact, "://")` → `strings.Contains(compact, "://")`。
    - 加回归单测：含 `/` 与 `+` 的 base64 能被解码（当前会误判）。
-2. **新增 `parseV2Ray`（建议放新文件 `internal/proxypool/proxyparse/uri.go`）**
+2. **新增 `parseV2Ray`（建议放新文件 `internal/proxyparse/uri/uri.go`）**
    - 先逐行分类（`strings.Split` 解码后的正文，或直接对原文按行）：
      - `http://`、`https://`、`socks5://`、`socks5h://`：保留现有 `parseLine` 的 `Entry` 路径（避免上节 userinfo 被二次 base64 解码的坑）；
      - 其它 scheme（vless/vmess/trojan/ss/hysteria/hysteria2/hy2/tuic/anytls/ssr/...）：把这些行重新拼成文本，交给 `convert.ConvertsV2Ray`；
@@ -87,7 +87,7 @@ func ConvertsV2Ray(buf []byte) ([]map[string]any, error)
 
 ## 6. 测试与验证
 
-**新增 `internal/proxypool/proxyparse/uri_test.go`（内联样例，不含真实订阅/真实凭据）：**
+**新增 `internal/proxyparse/uri/uri_test.go`（内联样例，不含真实订阅/真实凭据）：**
 
 - base64 含 `/` 的回归：构造 base64 中必有 `/` 的输入 → 正常解码出节点，不再 `skipped 1`。
 - base64 包装的多行 `vless://`（含 `security=reality&pbk=...&sni=...&fp=chrome&flow=xtls-rprx-vision#name`）→ `ParseSubscription` 产出 1 个 `Kind()=="vless"` 节点，Label 含 name。
@@ -100,7 +100,7 @@ func ConvertsV2Ray(buf []byte) ([]map[string]any, error)
 
 ```bash
 # 1) ZhuhaiUK nodes.txt（base64 25 行）
-go test ./internal/proxypool/proxyparse -run TestTmpNodesTxt -v
+go test ./internal/proxyparse/... -run TestTmpNodesTxt -v
 # 期望：解析出 25 个节点（至少 7 vless、1 vmess、1 hysteria2、16 http/https/socks5），skipped 0
 # 2) Pawdroid sub（base64 11 行 vless）
 # 期望：11 个 vless 节点，skipped 0
@@ -127,10 +127,10 @@ go test ./internal/archcheck
 
 ## 8. 参考
 
-- `internal/proxypool/proxyparse/parser.go:87`（`ContainsAny` bug）
-- `internal/proxypool/proxyparse/parser.go:211`（`supported` 白名单：只有 http/https/socks5/socks5h）
-- `internal/proxypool/proxyparse/subscription.go`（`ParseSubscription` 入口）
-- `internal/proxypool/proxyparse/mihomo.go`（`parseClash` / `mihomoNode` / `clashKey`）
+- `internal/proxyparse/plain/plain.go（decodeWholeBase64）`（`ContainsAny` bug）
+- `internal/proxyparse/plain/plain.go（supported）`（`supported` 白名单：只有 http/https/socks5/socks5h）
+- `internal/proxyparse/subscription.go`（`ParseSubscription` 入口）
+- `internal/proxyparse/clash/clash.go`（`parseClash` / `mihomoNode` / `clashKey`）
 - mihomo `common/convert/converter.go`：`ConvertsV2Ray`（支持的 scheme 列表在 switch 里）
 - 样例：
   - `https://raw.githubusercontent.com/zhuhaiuk/free-nodes/main/nodes.txt`

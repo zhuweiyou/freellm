@@ -4,7 +4,7 @@
 
 ## 1. 这是什么
 
-`freellm` 是一个多渠道路由网关：把一个或多个**订阅**（Clash YAML、base64 / 明文 URI 列表或纯文本）解析成节点池，做健康检查与选路
+`freellm` 是一个多渠道路由网关：把一个或多个**订阅**（Clash YAML、Surge / Quantumult X、sing-box JSON、ssd://、base64 / 明文 URI 列表或纯文本）解析成节点池，做健康检查与选路
 （`fill-first` / `round-robin`），再把 OpenAI / Anthropic 请求交给所选**渠道（channel）**的上游实现。
 
 渠道（channel）：
@@ -28,8 +28,13 @@ internal/
   httpx/                      # 纯 HTTP 小工具：WriteJSON/WriteError/BearerToken
   catalog/                    # 纯转换：ModelInfo → OpenAI /v1/models 行 / magpie 模型表
   transport/                  # 节点池 HTTP transport：NodePool 窄接口 + 换节点重试
+  proxyparse/                 # 订阅正文 → model.Dialer：按格式分子包，外层 registry 调度
+    clash/ uri/ surge/ quanx/ singbox/ ssd/  #  各格式解析器（统一 Parse(text) 签名）
+    entry/                    #   轻协议出口（http/https/socks5/socks5h）与拨号
+    clashnode/                #   Clash.Meta map → mihomoNode（mihomo 内核拨号）
+    plain/                    #   纯文本 / 轻协议 URI / base64 / 旧版兜底
+    parseutil/                #   共享小工具（CSV/端口/base64/hash 等）
   proxypool/                  # 节点池：装载订阅、健康检查/冷却/刷新/选路/统计
-    proxyparse/               #   子包：订阅正文解析 + 节点拨号（Entry / mihomoNode）
   opencode/                   # opencode 渠道：opencode2api 封装 + 内置模型表（models.go）
   kilo/                       # kilo 渠道：请求整形/SSE + 内置模型表（models.go）
   gateway/                    # 对外 HTTP：chi 路由、中间件、鉴权、模型合并、health
@@ -38,8 +43,8 @@ internal/
   archcheck/                  # 模块依赖守卫测试
 ```
 
-**依赖规则**：业务包只能依赖 `config`、`model`、`httpx`、`catalog`、`transport`、`randid` 这些共享/纯工具包；
-业务包之间禁止互相 import（同一业务域的子包算同域，如 `internal/proxypool/proxyparse` 归 proxypool）。
+**依赖规则**：业务包只能依赖 `config`、`model`、`httpx`、`catalog`、`transport`、`randid`、`proxyparse` 这些共享/纯工具包；
+业务包之间禁止互相 import（业务包内部的子包算同域，可在域内互相 import）。
 `cmd/freellm/main.go` 负责 flag 分发、共享日志与两种模式共用的组装（pool + 渠道 + gateway），`server.go` / `magpiesidecar.go` 各管一个 HTTP server 生命周期。
 
 **模块协作方式**：接口由消费方在本包定义，不集中放共享 interface 包。例如 `gateway.Channel` 由 `gateway` 定义，
@@ -123,7 +128,7 @@ internal/
 | --- | --- |
 | `listen` | 监听地址 |
 | `server_keys` | 客户端 Key（多个） |
-| `subscriptions` | 订阅地址/本地路径（可多个）：Clash YAML、base64/明文 URI 列表或纯文本 |
+| `subscriptions` | 订阅地址/本地路径（可多个）：Clash YAML、Surge / Quantumult X、sing-box JSON、ssd://、base64/明文 URI 列表或纯文本 |
 | `strategy` | `fill-first` / `round-robin` |
 | `retry` | 单请求最多尝试节点数 |
 | `health_check_interval` / `subscription_refresh_interval` | 健康检查 / 订阅刷新间隔，Go duration 字符串（如 `"10m"` / `"30m"`），`"0s"` 关闭 |
@@ -159,7 +164,7 @@ TOML 解码并拒绝未识别字段，写错字段会报错。
   仓库根 `bin/` 和 `PATH`。
 - `models.mjs`：只有 `read(control, channel)`，`fetch` 控制端的 `/models?channel=...` 并原样返回 Go 生成的
   magpie 模型表。**没有任何模型名/上下文/形状逻辑**（数据在各渠道 `models.go`，形状转换在 `internal/catalog`）。
-- 账号 = 一个订阅（Clash YAML / base64 或明文 URI 列表 / 纯文本）；`auth.methods[0]` 是 keyless 的订阅输入 + 策略选择，无 channel 选择。
+- 账号 = 一个订阅（Clash YAML / Surge / Quantumult X / sing-box / ssd:// / URI 列表 / 纯文本）；`auth.methods[0]` 是 keyless 的订阅输入 + 策略选择，无 channel 选择。
 
 ## 10. 构建 / 测试
 

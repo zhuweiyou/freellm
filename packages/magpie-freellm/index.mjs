@@ -10,8 +10,9 @@
 //   - FreellmKiloPlugin     → provider id "freellm-kilo"
 //       proxies the Kilo AI Gateway (anonymous free tier), see zhuweiyou/kilo2api
 //
-// Both providers take a subscription (Clash YAML, base64 / plain URI list, or
-// plain text) as the account credential (a subscription = one account), and
+// Both providers take a subscription (Clash YAML, Surge / Quantumult X,
+// sing-box JSON, ssd://, base64 / plain URI list, or plain text) as the
+// account credential (a subscription = one account), and
 // both are backed by the same
 // freellm Go binary: one control process hosts an independent
 // freellm gateway instance per (channel, subscription).
@@ -123,7 +124,7 @@ function makePlugin(CHANNEL) {
               {
                 type: "text",
                 key: "subscription",
-                message: "订阅地址（Clash YAML、base64 / 明文 URI 列表或纯文本）或本地文件路径",
+                message: "订阅地址（Clash / Surge / Quantumult X / sing-box / URI 列表 / 纯文本）或本地文件路径",
                 placeholder: "支持 http(s)://、file:// 或本地路径",
                 validate: (value) => (String(value ?? "").trim() ? undefined : "请输入订阅地址或本地文件路径"),
               },

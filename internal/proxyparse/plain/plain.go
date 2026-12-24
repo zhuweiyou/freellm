@@ -1,43 +1,21 @@
-package proxyparse
+// Package plain 解析纯文本 / 单行 http(s)/socks URI / 整段 base64 / 旧版
+// Clash-http/socks / sing-box(http/socks) 这些轻量订阅正文。
+package plain
 
 import (
 	"encoding/base64"
 	"encoding/json"
-	"net"
 	"net/url"
 	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/zhuweiyou/freellm/internal/proxyparse/entry"
 )
 
-// Entry 是一个可直接用于拨号的代理出口。
-type Entry struct {
-	Scheme string // http | https | socks5 | socks5h
-	Host   string
-	Port   string
-	User   string
-	Pass   string
-}
-
-// URL 还原成 net/url.URL，供拨号层使用。
-func (e Entry) URL() *url.URL {
-	u := &url.URL{Scheme: e.Scheme, Host: net.JoinHostPort(e.Host, e.Port)}
-	if e.User != "" {
-		if e.Pass != "" {
-			u.User = url.UserPassword(e.User, e.Pass)
-		} else {
-			u.User = url.User(e.User)
-		}
-	}
-	return u
-}
-
-// HostPort 返回不含凭据的 host:port，用于日志与诊断展示。
-func (e Entry) HostPort() string { return net.JoinHostPort(e.Host, e.Port) }
-
-// Kind 返回协议类型（http/socks5 等），用于节点列表展示。
-func (e Entry) Kind() string { return e.Scheme }
+// Supported 判断是否为轻协议（http/https/socks5/socks5h）。
+func Supported(scheme string) bool { return supported[scheme] }
 
 var supported = map[string]bool{
 	"http": true, "https": true, "socks5": true, "socks5h": true,
@@ -45,27 +23,27 @@ var supported = map[string]bool{
 
 // ParseContent 从订阅正文里解析出可用的 HTTP/SOCKS5 出口，返回 (entries, skipped)。
 // 支持：纯文本 IP:PORT[(:USER:PASS)]、URI 行、base64 包裹、Clash YAML、sing-box JSON。
-func ParseContent(raw string) ([]Entry, int) {
-	content := normalize(raw)
-	if decoded, ok := decodeWholeBase64(content); ok {
+func ParseContent(raw string) ([]entry.Entry, int) {
+	content := Normalize(raw)
+	if decoded, ok := DecodeWholeBase64(content); ok {
 		content = decoded
 	}
 
 	// Clash YAML / sing-box JSON 都交给 yaml 解析（yaml 是 json 的超集）。
-	if looksStructured(content) {
+	if LooksStructured(content) {
 		if entries, ok := parseStructured(content); ok {
 			return entries, 0
 		}
 	}
 
-	var entries []Entry
+	var entries []entry.Entry
 	skipped := 0
 	for _, line := range strings.Split(content, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") || strings.HasPrefix(line, "//") {
 			continue
 		}
-		e, ok := parseLine(line)
+		e, ok := ParseLine(line)
 		if !ok {
 			skipped++
 			continue
@@ -75,14 +53,16 @@ func ParseContent(raw string) ([]Entry, int) {
 	return entries, skipped
 }
 
-func normalize(s string) string {
+// Normalize 统一换行与 BOM。
+func Normalize(s string) string {
 	s = strings.TrimPrefix(s, "\uFEFF")
 	s = strings.ReplaceAll(s, "\r\n", "\n")
 	return strings.TrimSpace(s)
 }
 
 // decodeWholeBase64 处理整段被 base64 包裹的订阅。
-func decodeWholeBase64(s string) (string, bool) {
+// DecodeWholeBase64 尝试把整段 base64 订阅解成文本。
+func DecodeWholeBase64(s string) (string, bool) {
 	compact := strings.Join(strings.Fields(s), "")
 	if compact == "" || strings.Contains(compact, "://") {
 		return "", false
@@ -113,7 +93,8 @@ func isMostlyPrintable(s string) bool {
 	return float64(printable)/float64(len(s)) > 0.9
 }
 
-func looksStructured(s string) bool {
+// LooksStructured 判断正文是否像 Clash YAML / sing-box JSON。
+func LooksStructured(s string) bool {
 	t := strings.TrimSpace(s)
 	return strings.HasPrefix(t, "{") || strings.HasPrefix(t, "[") ||
 		strings.HasPrefix(t, "proxies:") || strings.Contains(t, "\nproxies:")
@@ -140,29 +121,29 @@ type singboxDoc struct {
 	} `json:"outbounds" yaml:"outbounds"`
 }
 
-func parseStructured(s string) ([]Entry, bool) {
+func parseStructured(s string) ([]entry.Entry, bool) {
 	var clash clashDoc
 	if err := yaml.Unmarshal([]byte(s), &clash); err == nil && len(clash.Proxies) > 0 {
-		entries := make([]Entry, 0, len(clash.Proxies))
+		entries := make([]entry.Entry, 0, len(clash.Proxies))
 		for _, p := range clash.Proxies {
 			scheme := normalizeScheme(p.Type)
 			if scheme == "" || p.Server == "" {
 				continue
 			}
-			entries = append(entries, Entry{Scheme: scheme, Host: p.Server, Port: anyPort(p.Port), User: p.Username, Pass: p.Password})
+			entries = append(entries, entry.Entry{Scheme: scheme, Host: p.Server, Port: anyPort(p.Port), User: p.Username, Pass: p.Password})
 		}
 		return entries, true
 	}
 
 	var sb singboxDoc
 	if err := json.Unmarshal([]byte(s), &sb); err == nil && len(sb.Outbounds) > 0 {
-		entries := make([]Entry, 0, len(sb.Outbounds))
+		entries := make([]entry.Entry, 0, len(sb.Outbounds))
 		for _, o := range sb.Outbounds {
 			scheme := normalizeScheme(o.Type)
 			if scheme == "" || o.Server == "" {
 				continue
 			}
-			entries = append(entries, Entry{Scheme: scheme, Host: o.Server, Port: anyPort(o.ServerPort), User: o.Username, Pass: o.Password})
+			entries = append(entries, entry.Entry{Scheme: scheme, Host: o.Server, Port: anyPort(o.ServerPort), User: o.Username, Pass: o.Password})
 		}
 		return entries, true
 	}
@@ -201,22 +182,23 @@ func anyPort(v any) string {
 	}
 }
 
-func parseLine(line string) (Entry, bool) {
+// ParseLine 解析单行纯文本出口或轻协议 URI。
+func ParseLine(line string) (entry.Entry, bool) {
 	if strings.Contains(line, "://") {
 		u, err := url.Parse(line)
 		if err != nil {
-			return Entry{}, false
+			return entry.Entry{}, false
 		}
 		scheme := strings.ToLower(u.Scheme)
 		if !supported[scheme] {
-			return Entry{}, false // vmess/vless/trojan/ss 等先跳过
+			return entry.Entry{}, false // vmess/vless/trojan/ss 等先跳过
 		}
 		host := u.Hostname()
 		port := u.Port()
 		if host == "" || port == "" {
-			return Entry{}, false
+			return entry.Entry{}, false
 		}
-		e := Entry{Scheme: scheme, Host: host, Port: port}
+		e := entry.Entry{Scheme: scheme, Host: host, Port: port}
 		if u.User != nil {
 			e.User = u.User.Username()
 			e.Pass, _ = u.User.Password()
@@ -227,9 +209,9 @@ func parseLine(line string) (Entry, bool) {
 	// 纯文本：IP:PORT 或 IP:PORT:USER:PASS（IPv6 用 [addr]:port 形式）
 	parts := splitPlain(line)
 	if len(parts) != 2 && len(parts) != 4 {
-		return Entry{}, false
+		return entry.Entry{}, false
 	}
-	e := Entry{Scheme: "http", Host: parts[0], Port: parts[1]}
+	e := entry.Entry{Scheme: "http", Host: parts[0], Port: parts[1]}
 	if len(parts) == 4 {
 		e.User, e.Pass = parts[2], parts[3]
 	}

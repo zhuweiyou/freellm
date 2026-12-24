@@ -10,8 +10,9 @@ import (
 const module = "github.com/zhuweiyou/freellm/"
 
 // businessDomains lists the top-level business packages. A subpackage of a
-// business package (e.g. internal/proxypool/proxyparse) belongs to the same
-// domain: imports inside one domain are allowed, cross-domain imports are not.
+// business package belongs to the same domain: imports inside one domain are
+// allowed, cross-domain imports are not. Shared/utility packages (including
+// internal/proxyparse) may not import any business domain either.
 var businessDomains = []string{
 	"internal/proxypool",
 	"internal/opencode",
@@ -46,12 +47,13 @@ func TestBusinessPackagesDoNotImportEachOther(t *testing.T) {
 	}
 
 	shared := map[string]bool{
-		"internal/config":    true,
-		"internal/model":     true,
-		"internal/httpx":     true,
-		"internal/catalog":   true,
-		"internal/transport": true,
-		"internal/randid":    true,
+		"internal/config":     true,
+		"internal/model":      true,
+		"internal/httpx":      true,
+		"internal/catalog":    true,
+		"internal/transport":  true,
+		"internal/randid":     true,
+		"internal/proxyparse": true,
 	}
 	for _, line := range strings.Split(strings.TrimSpace(string(output)), "\n") {
 		parts := strings.SplitN(line, "|", 2)

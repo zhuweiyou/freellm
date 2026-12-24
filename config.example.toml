@@ -6,7 +6,7 @@ listen = "127.0.0.1:8090"
 # 客户端访问 Key，可填多个；必填，至少一个
 server_keys = ["change-this-freellm-key"]
 
-# 订阅地址（Clash YAML、base64/明文 URI 列表或纯文本），可填多个；支持 http(s)://、file:// 或本地路径；必填
+# 订阅地址（Clash YAML、Surge / Quantumult X、sing-box JSON、ssd://、base64/明文 URI 列表或纯文本），可填多个；支持 http(s)://、file:// 或本地路径；必填
 subscriptions = ["https://example.com/subscription.yaml"]
 
 # 要挂载的渠道，可选值："opencode"、"kilo"；不填或空数组 = 全部渠道
