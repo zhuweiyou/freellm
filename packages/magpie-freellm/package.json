@@ -1,6 +1,6 @@
 {
   "name": "magpie-freellm",
-  "version": "0.3.7",
+  "version": "0.4.0",
   "description": "magpie provider plugin: one Clash subscription per account over two channels (opencode / kilo), backed by the freellm Go binary",
   "type": "module",
   "main": "./index.mjs",

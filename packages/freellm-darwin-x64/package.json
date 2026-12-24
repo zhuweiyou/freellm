@@ -1,6 +1,6 @@
 {
   "name": "@zhuweiyou/freellm-darwin-x64",
-  "version": "0.3.7",
+  "version": "0.4.0",
   "description": "freellm binary for macOS x64",
   "license": "MIT",
   "os": [

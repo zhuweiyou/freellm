@@ -1,6 +1,6 @@
 {
   "name": "@zhuweiyou/freellm-win32-x64",
-  "version": "0.3.7",
+  "version": "0.4.0",
   "description": "freellm binary for Windows x64",
   "license": "MIT",
   "os": [
