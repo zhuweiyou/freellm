@@ -25,7 +25,7 @@ func TestProbeTargetsByChannel(t *testing.T) {
 	}
 }
 
-func TestProbeTargetsCarryActiveProbeForOpencode(t *testing.T) {
+func TestProbeTargetsCarryActiveProbes(t *testing.T) {
 	cfg := config.Default()
 	both := probeTargets(cfg, []string{config.ChannelOpencode, config.ChannelKilo})
 	if both[0].Active == nil {
@@ -34,17 +34,24 @@ func TestProbeTargetsCarryActiveProbeForOpencode(t *testing.T) {
 	if both[0].Transport == nil {
 		t.Error("opencode target has no probe transport")
 	}
-	if both[1].Active != nil {
-		t.Error("kilo target unexpectedly has an active probe")
+	if both[1].Active == nil {
+		t.Error("kilo target has no active probe")
 	}
 	if both[1].Transport != nil {
-		t.Error("kilo target unexpectedly has a probe transport")
+		t.Error("kilo target unexpectedly has a probe transport (should use plain HTTP)")
 	}
 	req, err := both[0].Active(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := req.URL.String(); got != "https://opencode.ai/inference/openai/v1/chat/completions" {
-		t.Errorf("active probe url = %s", got)
+		t.Errorf("opencode active probe url = %s", got)
+	}
+	kreq, err := both[1].Active(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := kreq.URL.String(); got != "https://ai-gateway.kilo.ai/api/v1/chat/completions" {
+		t.Errorf("kilo active probe url = %s", got)
 	}
 }

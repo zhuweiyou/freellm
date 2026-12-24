@@ -95,7 +95,9 @@ internal/
 请求由子模块导出的 `ocproxy.AnonymousProbeRequest` 构造，与真实匿名流量同形；传输用同款 Bun 指纹传输
 `ocproxy.NewBunRoundTripper`，经 `ProbeTarget.Transport` 注入——普通 `http.Transport` 会被匿名免费层按客户端指纹
 判成非官方客户端直接回 429），只有上游 2xx 才算健康，
-429/5xx/传输失败都会把节点标成不健康并冷却；kilo 目标目前只有 TLS 探测（`Active` 为 nil）。
+429/5xx/传输失败都会把节点标成不健康并冷却。kilo 目标也带主动探测（`kilo.NewActiveProbe`，见
+`internal/kilo/probe.go`）：经节点向 `{upstream_kilo}/chat/completions` 发一次最小匿名 `kilo-auto/free`
+chat completion（与真实流量同款的匿名头与 body 整形），kilo 不校验 TLS 指纹，传输用普通 HTTP，不需要 Bun。
 
 **健康状态按渠道隔离**：`ProbeTarget.Channel` 标明目标所属渠道；`Pool` 的 states/cooling 以
 `(channel, nodeKey)` 为键，fill-first 的 current 与 round-robin 的 next 也按渠道分开。`probeNode` 先做
