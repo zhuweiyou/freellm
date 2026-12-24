@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"testing"
 
 	"github.com/zhuweiyou/freellm/internal/config"
@@ -21,5 +22,29 @@ func TestProbeTargetsByChannel(t *testing.T) {
 	kiloOnly := probeTargets(cfg, []string{config.ChannelKilo})
 	if len(kiloOnly) != 1 || kiloOnly[0].ServerName != "ai-gateway.kilo.ai" {
 		t.Errorf("kilo-only targets wrong: %+v", kiloOnly)
+	}
+}
+
+func TestProbeTargetsCarryActiveProbeForOpencode(t *testing.T) {
+	cfg := config.Default()
+	both := probeTargets(cfg, []string{config.ChannelOpencode, config.ChannelKilo})
+	if both[0].Active == nil {
+		t.Error("opencode target has no active probe")
+	}
+	if both[0].Transport == nil {
+		t.Error("opencode target has no probe transport")
+	}
+	if both[1].Active != nil {
+		t.Error("kilo target unexpectedly has an active probe")
+	}
+	if both[1].Transport != nil {
+		t.Error("kilo target unexpectedly has a probe transport")
+	}
+	req, err := both[0].Active(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := req.URL.String(); got != "https://opencode.ai/inference/openai/v1/chat/completions" {
+		t.Errorf("active probe url = %s", got)
 	}
 }

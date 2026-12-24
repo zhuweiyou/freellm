@@ -58,7 +58,12 @@ internal/
 
 **健康检查按渠道选目标**（`cmd/freellm/main.go` 的 `probeTargets` 组装）：节点探测只探**已启用渠道**的上游——opencode 使用
 `cfg.UpstreamOpencode` 的 host，kilo 使用 `cfg.UpstreamKilo` 的 host（仍先做 `1.1.1.1:443` 验隧道），
-通过 `pool.SetProbeTargets` 注入 `[]model.ProbeTarget`。
+通过 `pool.SetProbeTargets` 注入 `[]model.ProbeTarget`。opencode 目标还带**主动探测**（`ProbeTarget.Active`，见
+`internal/opencode/probe.go`）：TLS 通过后经该节点向匿名上游发一次最小 chat completion（模型固定 `big-pickle`，
+请求由子模块导出的 `ocproxy.AnonymousProbeRequest` 构造，与真实匿名流量同形；传输用同款 Bun 指纹传输
+`ocproxy.NewBunRoundTripper`，经 `ProbeTarget.Transport` 注入——普通 `http.Transport` 会被匿名免费层按客户端指纹
+判成非官方客户端直接回 429），只有上游 2xx 才算健康，
+429/5xx/传输失败都会把节点标成不健康并冷却；kilo 目标目前只有 TLS 探测（`Active` 为 nil）。
 
 ## 4. opencode 渠道
 

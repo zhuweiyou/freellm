@@ -114,14 +114,17 @@ func assemble(ctx context.Context, cfg config.Config, logger *slog.Logger, prefi
 	return handler, pool, channels, nil
 }
 
-// probeTargets returns the upstream TLS probe targets for the mounted channels:
-// each channel maps to the upstream base URL configured for it.
+// probeTargets 返回各已挂载渠道的上游 TLS 探测目标：每个渠道取各自配置的
+// 上游 base URL。opencode 目标还带主动探测（一次最小的 big-pickle 补全请求），
+// 所以 opencode 节点要上游真的答了才算健康。
 func probeTargets(cfg config.Config, channels []string) []model.ProbeTarget {
 	var targets []model.ProbeTarget
 	for _, channel := range channels {
 		switch channel {
 		case config.ChannelOpencode:
 			if target, ok := probeTargetFromURL(cfg.UpstreamOpencode); ok {
+				target.Active = opencode.NewActiveProbe(cfg.UpstreamOpencode)
+				target.Transport = opencode.NewProbeTransport
 				targets = append(targets, target)
 			}
 		case config.ChannelKilo:
