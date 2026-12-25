@@ -76,10 +76,11 @@ function strategyOf(auth) {
 
 function activeProbeIntervalOf(auth) {
   const metadata = auth?.metadata
-  if (!metadata || !Object.prototype.hasOwnProperty.call(metadata, "active_probe_interval")) {
+  const raw = metadata?.active_probe_interval
+  if (raw === undefined || raw === null) {
     return DEFAULT_ACTIVE_PROBE_INTERVAL
   }
-  return normalizeActiveProbeInterval(metadata.active_probe_interval) ?? DEFAULT_ACTIVE_PROBE_INTERVAL
+  return normalizeActiveProbeInterval(raw) ?? DEFAULT_ACTIVE_PROBE_INTERVAL
 }
 
 function makePlugin(CHANNEL) {

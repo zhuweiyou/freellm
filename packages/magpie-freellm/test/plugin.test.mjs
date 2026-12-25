@@ -97,6 +97,7 @@ test("normalizeActiveProbeInterval parses durations and treats empty as off", ()
 
 test("activeProbeIntervalOf defaults old accounts to 30m", () => {
   assert.equal(_internal.activeProbeIntervalOf({ metadata: {} }), DEFAULT_ACTIVE_PROBE_INTERVAL)
+  assert.equal(_internal.activeProbeIntervalOf({ metadata: { active_probe_interval: null } }), DEFAULT_ACTIVE_PROBE_INTERVAL)
   assert.equal(_internal.activeProbeIntervalOf({ metadata: { active_probe_interval: "1h" } }), "1h")
   assert.equal(_internal.activeProbeIntervalOf({ metadata: { active_probe_interval: "" } }), "0s")
 })

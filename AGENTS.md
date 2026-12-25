@@ -104,8 +104,9 @@ chat completion（与真实流量同款的匿名头与 body 整形），kilo 不
 **健康状态按渠道隔离**：`ProbeTarget.Channel` 标明目标所属渠道；`Pool` 的 states/cooling 以
 `(channel, nodeKey)` 为键，fill-first 的 current 与 round-robin 的 next 也按渠道分开。`probeNode` 先做
 `1.1.1.1:443` 隧道检查（失败则所有渠道都判失败），再对每个目标独立探测；某个渠道的主动探测失败只影响该渠道的
-健康与冷却。`nodeState.lastActive` 记录每个 `(channel, node)` 上次主动探测时间，`intervalDue` 判断是否到期；
-未到期时只做 TLS 复检、不覆盖既有健康判定。`transport.NodePool` 的 `Take(ctx, channel)` / `Report(node, channel, status)` 显式带渠道
+健康与冷却。`nodeState.lastActive` 记录每个 `(channel, node)` 上次主动探测完成时间，`intervalDue` 判断是否到期；
+未到期时健康节点只做 TLS 复检、不覆盖既有健康判定，启用主动探测的渠道里不健康节点也会直接等到下一次到期再重试
+（避免每轮 tick 空转 TLS）。`transport.NodePool` 的 `Take(ctx, channel)` / `Report(node, channel, status)` 显式带渠道
 （`opencode.NewClients` 固定 `opencode`，kilo 的 HTTP client 固定 `kilo`）。订阅刷新时任一启用渠道的新池健康数
 为 0 就保留旧池；刷新只探测新增节点，同一节点按 `Dialer.Key()` 复用旧 `nodeState`（保留 `healthy` / `lastCheck` /
 `lastActive` / 冷却），因此刷新不会重置已有节点的探测计时。

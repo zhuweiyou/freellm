@@ -143,7 +143,7 @@ func TestProbeBatchMarksNodeUnhealthyWhenActiveProbeFails(t *testing.T) {
 	pool.SetActiveProbeInterval(30 * time.Minute)
 	pool.SetProbeTargets([]model.ProbeTarget{probeTargetFor(server, probeRequest())})
 
-	if healthy := pool.probeBatch([]model.Dialer{node}, false); healthy[model.ChannelOpencode] != 0 {
+	if healthy, _ := pool.probeBatch([]model.Dialer{node}, false); healthy[model.ChannelOpencode] != 0 {
 		t.Fatalf("probeBatch healthy = %v, want opencode 0", healthy)
 	}
 	total, healthy, cooling, unknown := pool.Stats()
@@ -225,7 +225,7 @@ func TestProbeBatchIsolatesChannels(t *testing.T) {
 		probeTargetForChannel(server, model.ChannelOpencode, probeRequest()),
 	})
 
-	healthy := pool.probeBatch([]model.Dialer{node}, false)
+	healthy, _ := pool.probeBatch([]model.Dialer{node}, false)
 	if healthy[model.ChannelKilo] != 1 || healthy[model.ChannelOpencode] != 0 {
 		t.Fatalf("probeBatch healthy = %v", healthy)
 	}
@@ -269,9 +269,12 @@ func TestProbeBatchSkipsActiveProbeUntilIntervalDue(t *testing.T) {
 	k := stateKey{channel: model.ChannelOpencode, key: node.Key()}
 	pool.states[k] = &nodeState{known: true, healthy: true, lastCheck: now, lastActive: now}
 
-	pool.probeBatch([]model.Dialer{node}, false)
+	healthy, _ := pool.probeBatch([]model.Dialer{node}, false)
 	if hits.Load() != 0 {
 		t.Fatalf("active probe requests = %d before interval due, want 0", hits.Load())
+	}
+	if healthy[model.ChannelOpencode] != 1 {
+		t.Fatalf("skipped TLS-only healthy count = %v, want opencode 1", healthy)
 	}
 	pool.mu.Lock()
 	st := pool.states[k]
@@ -300,12 +303,45 @@ func TestProbeBatchActiveDisabledWhenIntervalZero(t *testing.T) {
 	pool.SetActiveProbeInterval(0)
 	pool.SetProbeTargets([]model.ProbeTarget{probeTargetFor(server, probeRequest())})
 
-	healthy := pool.probeBatch([]model.Dialer{node}, false)
+	healthy, _ := pool.probeBatch([]model.Dialer{node}, false)
 	if healthy[model.ChannelOpencode] != 1 {
 		t.Fatalf("TLS-only healthy = %v, want opencode 1", healthy)
 	}
 	if hits.Load() != 0 {
 		t.Fatalf("active probe requests = %d with interval 0, want 0", hits.Load())
+	}
+}
+
+func TestProbeBatchSkipsWhenAnotherBatchIsRunning(t *testing.T) {
+	pool := New(nil, 0, 0, model.StrategyFillFirst, nil)
+	t.Cleanup(pool.Shutdown)
+	pool.probeRunMu.Lock()
+	defer pool.probeRunMu.Unlock()
+	if _, ran := pool.probeBatch(nil, false); ran {
+		t.Fatal("probeBatch ran while another batch held the lock")
+	}
+}
+
+func TestProbeLoopInterval(t *testing.T) {
+	cases := []struct {
+		health time.Duration
+		active time.Duration
+		want   time.Duration
+	}{
+		{health: 0, active: 0, want: 0},
+		{health: 30 * time.Minute, active: 0, want: time.Minute},
+		{health: 0, active: 30 * time.Minute, want: time.Minute},
+		{health: 10 * time.Minute, active: time.Hour, want: time.Minute},
+		{health: 0, active: 30 * time.Second, want: 3 * time.Second},
+		{health: 0, active: 5 * time.Second, want: time.Second},
+	}
+	for _, tc := range cases {
+		pool := New(nil, tc.health, 0, model.StrategyFillFirst, nil)
+		pool.SetActiveProbeInterval(tc.active)
+		if got := pool.probeLoopInterval(); got != tc.want {
+			t.Errorf("health=%s active=%s: tick=%s, want %s", tc.health, tc.active, got, tc.want)
+		}
+		pool.Shutdown()
 	}
 }
 
@@ -327,6 +363,16 @@ func TestNeedsProbeTracksActiveProbeInterval(t *testing.T) {
 	pool.states[k].lastActive = now.Add(-31 * time.Minute)
 	if !pool.needsProbeLocked(node, now) {
 		t.Fatal("healthy node with expired active probe should be due")
+	}
+	// 不健康节点也要等主动探测间隔到期，期间不应每轮空转 TLS。
+	pool.states[k].healthy = false
+	pool.states[k].lastActive = now.Add(-time.Minute)
+	if pool.needsProbeLocked(node, now) {
+		t.Fatal("unhealthy node should wait for the active probe interval")
+	}
+	pool.states[k].lastActive = now.Add(-31 * time.Minute)
+	if !pool.needsProbeLocked(node, now) {
+		t.Fatal("unhealthy node with expired active probe should be due")
 	}
 }
 
