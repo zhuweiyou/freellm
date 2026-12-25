@@ -106,8 +106,8 @@ func (p *Pool) needsProbeLocked(d model.Dialer, now time.Time) bool {
 
 // needsProbeInChannelsLocked 是 needsProbeLocked 的主体，channels/activeChannels
 // 由调用方预先算好，避免每节点重复分配。启用主动探测的渠道里，不健康节点也
-// 要等主动探测间隔到期才重试，避免每轮 tick 白做 TLS；未启用主动探测的渠道
-// 则每轮都按 TLS 复检。
+// 按 active_probe_interval 限速重试（lastCheck 每次探测都会更新，TLS 失败也
+// 算一次尝试）；未启用主动探测的渠道按 health_check_interval 复检。
 func (p *Pool) needsProbeInChannelsLocked(d model.Dialer, now time.Time, channels []string, activeChannels map[string]bool) bool {
 	key := d.Key()
 	for _, ch := range channels {
@@ -116,13 +116,25 @@ func (p *Pool) needsProbeInChannelsLocked(d model.Dialer, now time.Time, channel
 			return true
 		}
 		if !st.healthy {
-			if activeChannels[ch] && !intervalDue(now, st.lastActive, p.activeProbeInterval) {
+			if activeChannels[ch] {
+				if intervalDue(now, st.lastCheck, p.activeProbeInterval) {
+					return true
+				}
 				continue
 			}
-			return true
+			if p.healthInterval > 0 && intervalDue(now, st.lastCheck, p.healthInterval) {
+				return true
+			}
+			continue
 		}
-		if intervalDue(now, st.lastCheck, healthyRecheck) {
-			return true
+		if p.healthInterval > 0 {
+			recheck := healthyRecheck
+			if p.healthInterval > recheck {
+				recheck = p.healthInterval
+			}
+			if intervalDue(now, st.lastCheck, recheck) {
+				return true
+			}
 		}
 		if activeChannels[ch] && intervalDue(now, st.lastActive, p.activeProbeInterval) {
 			return true
