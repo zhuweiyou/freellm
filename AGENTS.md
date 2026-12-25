@@ -287,6 +287,6 @@ packages/
 - 发布：`release-tag.yml` 打 tag 前把 `packages/*/package.json` 全部 bump 到新版本；`publish-npm.yml`
   matrix 构建 6 平台二进制 → 上传 artifact → 下载并按平台放入各包 `bin/` → 先
   `pnpm --filter "@zhuweiyou/freellm-*" publish`，再 `pnpm --filter magpie-freellm publish`；
-  同一 job 还会把 6 个平台二进制以 `freellm-<platform>[.exe]` 上传到对应 GitHub Release
-  （`gh release upload --clobber`，重跑覆盖同名 asset，不会重复）。
+  同一 job 还会把 6 个平台二进制以 `freellm-<platform>[.exe]`、当前 tag 的 `config.example.toml`
+  上传到对应 GitHub Release（`gh release upload --clobber`，重跑覆盖同名 asset，不会重复）。
   需要 `NPM_TOKEN` secret（npm 自动化 token），`--provenance` 需要 `id-token: write`。

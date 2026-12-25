@@ -155,7 +155,7 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: pnpm --filter magpie-freellm publish --no-git-checks --provenance
 
-      - name: Upload binaries to GitHub Release
+      - name: Upload binaries and config example to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
@@ -170,6 +170,8 @@ jobs:
               cp "$dir/freellm" "release-assets/freellm-${target}"
             fi
           done
+          # 配置字段会随版本变化，把当前 tag 的示例配置一并挂到 Release。
+          cp config.example.toml release-assets/config.example.toml
           if ! gh release view "$VERSION" >/dev/null 2>&1; then
             gh release create "$VERSION" --verify-tag --generate-notes
           fi
