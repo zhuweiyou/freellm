@@ -18,8 +18,12 @@ strategy = "fill-first"
 # 单请求最多尝试节点数，1-20，默认 3
 retry = 3
 
-# 健康检查间隔，Go duration 格式（如 "30s"、"10m"、"1h"）；"0s" 表示关闭，默认 "10m"
-health_check_interval = "10m"
+# 健康检查间隔（隧道 TLS + 上游 TLS），Go duration 格式（如 "30s"、"30m"、"1h"）；"0s" 表示关闭定时健康检查，默认 "30m"
+health_check_interval = "30m"
+
+# 主动探测间隔（经节点向真实上游发一次最小推理请求，只有 2xx 才算健康；会消耗免费额度）
+# Go duration 格式（如 "30m"、"1h"）；"0s" 表示关闭主动探测，只做 TLS 探测，默认 "30m"
+active_probe_interval = "30m"
 
 # 订阅刷新间隔，Go duration 格式；"0s" 表示关闭，默认 "30m"
 subscription_refresh_interval = "30m"

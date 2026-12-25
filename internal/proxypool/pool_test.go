@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/zhuweiyou/freellm/internal/model"
 )
@@ -162,6 +163,33 @@ func TestPoolReportIsolatesChannels(t *testing.T) {
 	cs = pool.ChannelStats()
 	if cs[model.ChannelKilo].Healthy != 1 || cs[model.ChannelOpencode].Healthy != 0 {
 		t.Fatalf("after kilo 200: opencode=%+v kilo=%+v", cs[model.ChannelOpencode], cs[model.ChannelKilo])
+	}
+}
+
+func TestRefreshPreservesExistingNodeProbeTimers(t *testing.T) {
+	path := writeSubscription(t, "127.0.0.1:9001\n")
+	pool := startTestPool(t, path, model.StrategyFillFirst)
+	key := pool.entries[0].Key()
+	k := stateKey{channel: model.ChannelOpencode, key: key}
+	lastActive := time.Now().Add(-5 * time.Minute)
+	lastCheck := time.Now().Add(-2 * time.Minute)
+	pool.mu.Lock()
+	pool.states[k] = &nodeState{known: true, healthy: true, lastActive: lastActive, lastCheck: lastCheck}
+	pool.mu.Unlock()
+
+	if err := os.WriteFile(path, []byte("127.0.0.1:9001\n127.0.0.1:9002\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pool.refreshSubscription(context.Background())
+
+	pool.mu.Lock()
+	st := pool.states[k]
+	pool.mu.Unlock()
+	if st == nil || !st.healthy {
+		t.Fatalf("existing node state after refresh = %+v", st)
+	}
+	if !st.lastActive.Equal(lastActive) || !st.lastCheck.Equal(lastCheck) {
+		t.Fatalf("probe timers changed across refresh: active=%s check=%s", st.lastActive, st.lastCheck)
 	}
 }
 

@@ -17,7 +17,14 @@
 // freellm Go binary: one control process hosts an independent
 // freellm gateway instance per (channel, subscription).
 
-import { SidecarManager, accountName, normalizeSubscription, normalizeStrategy } from "./sidecar.mjs"
+import {
+  DEFAULT_ACTIVE_PROBE_INTERVAL,
+  SidecarManager,
+  accountName,
+  normalizeActiveProbeInterval,
+  normalizeStrategy,
+  normalizeSubscription,
+} from "./sidecar.mjs"
 
 const OPENCODE_ICON =
   "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI2NCIgaGVpZ2h0PSI2NCI+PHJlY3Qgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiByeD0iMTIiIGZpbGw9IiMwZjE3MmEiLz48dGV4dCB4PSIzMiIgeT0iNDMiIGZvbnQtZmFtaWx5PSJBcmlhbCxIZWx2ZXRpY2Esc2Fucy1zZXJpZiIgZm9udC1zaXplPSIzMiIgZm9udC13ZWlnaHQ9IjcwMCIgZmlsbD0iIzIyZDNlZSIgdGV4dC1hbmNob3I9Im1pZGRsZSI+TzwvdGV4dD48L3N2Zz4="
@@ -65,6 +72,15 @@ function subscriptionOf(auth) {
 
 function strategyOf(auth) {
   return normalizeStrategy(auth?.metadata?.strategy)
+}
+
+function activeProbeIntervalOf(auth) {
+  const metadata = auth?.metadata
+  const raw = metadata?.active_probe_interval
+  if (raw === undefined || raw === null) {
+    return DEFAULT_ACTIVE_PROBE_INTERVAL
+  }
+  return normalizeActiveProbeInterval(raw) ?? DEFAULT_ACTIVE_PROBE_INTERVAL
 }
 
 function makePlugin(CHANNEL) {
@@ -137,6 +153,17 @@ function makePlugin(CHANNEL) {
                   { label: "轮询（round-robin）", value: "round-robin" },
                 ],
               },
+              {
+                type: "select",
+                key: "active_probe_interval",
+                message: "主动探测间隔（2xx 探测会消耗额度）",
+                options: [
+                  { label: "10 分钟（较耗额度）", value: "10m" },
+                  { label: "30 分钟（建议）", value: "30m" },
+                  { label: "1 小时", value: "1h" },
+                  { label: "关闭（仅 TLS 探测）", value: "0s" },
+                ],
+              },
             ],
             async authorize(inputs) {
               const subscription = normalizeSubscription(inputs?.subscription)
@@ -144,13 +171,22 @@ function makePlugin(CHANNEL) {
                 return { type: "failed", error: "请输入有效的订阅地址" }
               }
               const strategy = normalizeStrategy(inputs?.strategy)
+              const activeProbeInterval = normalizeActiveProbeInterval(inputs?.active_probe_interval ?? "30m")
+              if (!activeProbeInterval) {
+                return { type: "failed", error: "主动探测间隔格式不正确" }
+              }
               return {
                 type: "success",
                 key: subscription,
                 accountId: accountName(subscription),
                 // magpie keeps metadata.email for API-key accounts; accountId
                 // itself is not persisted for this sign-in type.
-                metadata: { subscription, strategy, email: accountName(subscription) },
+                metadata: {
+                  subscription,
+                  strategy,
+                  active_probe_interval: activeProbeInterval,
+                  email: accountName(subscription),
+                },
               }
             },
           },
@@ -169,15 +205,16 @@ function makePlugin(CHANNEL) {
           const subscription = subscriptionOf(auth)
           if (!subscription) return {}
           const strategy = strategyOf(auth)
+          const activeProbeInterval = activeProbeIntervalOf(auth)
 
-          const instance = await sidecars.ensure(CHANNEL.sidecar, subscription, strategy)
+          const instance = await sidecars.ensure(CHANNEL.sidecar, subscription, strategy, activeProbeInterval)
           return {
             baseURL: `http://127.0.0.1:${instance.port}/v1`,
             apiKey: instance.key,
             async fetch(input, init = {}) {
               // Re-resolve per request: if a sidecar died and was restarted, the
               // loader's old port would be stale.
-              const fresh = await sidecars.ensure(CHANNEL.sidecar, subscription, strategy)
+              const fresh = await sidecars.ensure(CHANNEL.sidecar, subscription, strategy, activeProbeInterval)
               const given = new URL(input instanceof Request ? input.url : String(input))
               const target = new URL(given.pathname + given.search, `http://127.0.0.1:${fresh.port}`)
               const headers = new Headers(init.headers ?? (input instanceof Request ? input.headers : undefined))
@@ -196,7 +233,12 @@ function makePlugin(CHANNEL) {
           const subscription = subscriptionOf(auth)
           if (!subscription) return { windows: [] }
           try {
-            const health = await sidecars.health(CHANNEL.sidecar, subscription, strategyOf(auth))
+            const health = await sidecars.health(
+              CHANNEL.sidecar,
+              subscription,
+              strategyOf(auth),
+              activeProbeIntervalOf(auth),
+            )
             const nodes = health?.nodes ?? {}
             const total = Number(nodes.total ?? 0)
             const healthy = Number(nodes.healthy ?? 0)
@@ -238,4 +280,12 @@ export const FreellmOpencodePlugin = makePlugin(CHANNELS.opencode)
 export const FreellmKiloPlugin = makePlugin(CHANNELS.kilo)
 
 // Test hooks. Not a function, so magpie does not treat it as a plugin.
-export const _internal = { CHANNELS, subscriptionOf, strategyOf, accountName, normalizeSubscription }
+export const _internal = {
+  CHANNELS,
+  subscriptionOf,
+  strategyOf,
+  activeProbeIntervalOf,
+  accountName,
+  normalizeSubscription,
+  normalizeActiveProbeInterval,
+}

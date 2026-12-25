@@ -68,6 +68,7 @@ func (gatewayFactory) Start(ctx context.Context, spec sidecar.Spec) (sidecar.Ins
 	cfg.ServerKeys = []string{spec.Key}
 	cfg.Subscriptions = []string{spec.Subscription}
 	cfg.Strategy = spec.Strategy
+	cfg.ActiveProbeInterval = spec.ActiveProbeInterval
 	cfg.LogLevel = "info"
 	normalized, err := config.Normalize(cfg)
 	if err != nil {

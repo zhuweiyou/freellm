@@ -24,11 +24,12 @@ import (
 
 // Spec is one gateway instance to launch.
 type Spec struct {
-	Channel      string
-	Subscription string
-	Strategy     model.Strategy
-	Port         int
-	Key          string
+	Channel             string
+	Subscription        string
+	Strategy            model.Strategy
+	ActiveProbeInterval time.Duration
+	Port                int
+	Key                 string
 }
 
 // Instance is the runtime handle returned by a Factory.
@@ -45,13 +46,14 @@ type Factory interface {
 
 // InstanceResponse is the control API's public instance shape.
 type InstanceResponse struct {
-	ID           string         `json:"id"`
-	Channel      string         `json:"channel"`
-	Subscription string         `json:"subscription"`
-	Strategy     model.Strategy `json:"strategy"`
-	Port         int            `json:"port"`
-	Key          string         `json:"key"`
-	Status       string         `json:"status"`
+	ID                  string         `json:"id"`
+	Channel             string         `json:"channel"`
+	Subscription        string         `json:"subscription"`
+	Strategy            model.Strategy `json:"strategy"`
+	ActiveProbeInterval string         `json:"active_probe_interval"`
+	Port                int            `json:"port"`
+	Key                 string         `json:"key"`
+	Status              string         `json:"status"`
 }
 
 type instance struct {
@@ -168,9 +170,10 @@ func (s *Server) list(w http.ResponseWriter, _ *http.Request) {
 
 func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Channel      string         `json:"channel"`
-		Subscription string         `json:"subscription"`
-		Strategy     model.Strategy `json:"strategy"`
+		Channel             string         `json:"channel"`
+		Subscription        string         `json:"subscription"`
+		Strategy            model.Strategy `json:"strategy"`
+		ActiveProbeInterval *string        `json:"active_probe_interval"`
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -187,7 +190,22 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(w, http.StatusBadRequest, map[string]any{"error": "unknown channel"})
 		return
 	}
-	inst, err := s.ensure(channel, subscription, config.NormalizeStrategy(req.Strategy))
+	activeProbeInterval := config.Default().ActiveProbeInterval
+	if req.ActiveProbeInterval != nil {
+		raw := strings.TrimSpace(*req.ActiveProbeInterval)
+		if raw == "" {
+			// Explicit empty means off (0); only an omitted field keeps the default.
+			activeProbeInterval = 0
+		} else {
+			parsed, err := time.ParseDuration(raw)
+			if err != nil || parsed < 0 {
+				httpx.WriteJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid active_probe_interval"})
+				return
+			}
+			activeProbeInterval = parsed
+		}
+	}
+	inst, err := s.ensure(channel, subscription, config.NormalizeStrategy(req.Strategy), activeProbeInterval)
 	if err != nil {
 		httpx.WriteJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
@@ -216,13 +234,15 @@ func (s *Server) remove(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"status": "removed"})
 }
 
-func (s *Server) ensure(channel, subscription string, strategy model.Strategy) (*instance, error) {
+func (s *Server) ensure(channel, subscription string, strategy model.Strategy, activeProbeInterval time.Duration) (*instance, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	subKey := instanceKey(channel, subscription)
 	if existing := s.bySub[subKey]; existing != nil {
-		if existing.spec.Strategy == strategy && existing.impl.Error() == nil && healthy(existing.spec.Port) {
+		if existing.spec.Strategy == strategy &&
+			existing.spec.ActiveProbeInterval == activeProbeInterval &&
+			existing.impl.Error() == nil && healthy(existing.spec.Port) {
 			return existing, nil
 		}
 		existing.cancel()
@@ -236,11 +256,12 @@ func (s *Server) ensure(channel, subscription string, strategy model.Strategy) (
 		return nil, fmt.Errorf("find port: %w", err)
 	}
 	spec := Spec{
-		Channel:      channel,
-		Subscription: subscription,
-		Strategy:     strategy,
-		Port:         port,
-		Key:          "sk-" + randid.RandomHex(24),
+		Channel:             channel,
+		Subscription:        subscription,
+		Strategy:            strategy,
+		ActiveProbeInterval: activeProbeInterval,
+		Port:                port,
+		Key:                 "sk-" + randid.RandomHex(24),
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
 	impl, err := s.factory.Start(ctx, spec)
@@ -260,13 +281,14 @@ func (i *instance) public() InstanceResponse {
 		status = "failed"
 	}
 	return InstanceResponse{
-		ID:           i.id,
-		Channel:      i.spec.Channel,
-		Subscription: i.spec.Subscription,
-		Strategy:     i.spec.Strategy,
-		Port:         i.spec.Port,
-		Key:          i.spec.Key,
-		Status:       status,
+		ID:                  i.id,
+		Channel:             i.spec.Channel,
+		Subscription:        i.spec.Subscription,
+		Strategy:            i.spec.Strategy,
+		ActiveProbeInterval: i.spec.ActiveProbeInterval.String(),
+		Port:                i.spec.Port,
+		Key:                 i.spec.Key,
+		Status:              status,
 	}
 }
 

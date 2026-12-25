@@ -9,8 +9,9 @@ import (
 )
 
 type nodeProbeResult struct {
-	healthy bool
-	latency time.Duration
+	healthy         bool
+	latency         time.Duration
+	activeAttempted bool
 }
 
 // startRefreshLoop 定时重新拉取订阅。默认策略是「先把新节点探测完，再整体切换」，
@@ -87,6 +88,9 @@ func (p *Pool) refreshSubscription(ctx context.Context) {
 				if result, ok := results[k]; ok {
 					st.healthy = result.healthy
 					st.latency = result.latency
+					if result.activeAttempted {
+						st.lastActive = now
+					}
 				}
 				states[k] = st
 				if st.healthy {
@@ -137,6 +141,7 @@ func (p *Pool) probeCandidates(entries []model.Dialer) map[stateKey]nodeProbeRes
 	p.probeRunMu.Lock()
 	defer p.probeRunMu.Unlock()
 
+	gate := p.candidateActiveGate()
 	jobs := make(chan model.Dialer)
 	var wg sync.WaitGroup
 	var mu sync.Mutex
@@ -145,9 +150,13 @@ func (p *Pool) probeCandidates(entries []model.Dialer) map[stateKey]nodeProbeRes
 		go func() {
 			defer wg.Done()
 			for d := range jobs {
-				for _, r := range p.probeNode(p.baseCtx, d) {
+				for _, r := range p.probeNodeWith(p.baseCtx, d, gate) {
 					mu.Lock()
-					results[stateKey{channel: r.channel, key: d.Key()}] = nodeProbeResult{healthy: r.healthy, latency: r.latency}
+					results[stateKey{channel: r.channel, key: d.Key()}] = nodeProbeResult{
+						healthy:         r.healthy,
+						latency:         r.latency,
+						activeAttempted: r.activeAttempted,
+					}
 					mu.Unlock()
 				}
 			}

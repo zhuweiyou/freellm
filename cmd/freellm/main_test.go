@@ -55,3 +55,20 @@ func TestProbeTargetsCarryActiveProbes(t *testing.T) {
 		t.Errorf("kilo active probe url = %s", got)
 	}
 }
+
+func TestProbeTargetsDisabledWhenIntervalIsZero(t *testing.T) {
+	cfg := config.Default()
+	cfg.ActiveProbeInterval = 0
+	both := probeTargets(cfg, []string{config.ChannelOpencode, config.ChannelKilo})
+	if len(both) != 2 {
+		t.Fatalf("want 2 targets, got %d", len(both))
+	}
+	for _, target := range both {
+		if target.Active != nil {
+			t.Errorf("%s target still has an active probe when interval is 0", target.Channel)
+		}
+		if target.Transport != nil {
+			t.Errorf("%s target still has a probe transport when interval is 0", target.Channel)
+		}
+	}
+}

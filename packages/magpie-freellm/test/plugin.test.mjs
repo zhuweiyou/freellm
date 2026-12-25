@@ -6,7 +6,9 @@ import { tmpdir } from "node:os"
 import { FreellmOpencodePlugin, FreellmKiloPlugin, _internal } from "../index.mjs"
 import * as models from "../models.mjs"
 import {
+  DEFAULT_ACTIVE_PROBE_INTERVAL,
   accountName,
+  normalizeActiveProbeInterval,
   normalizeChannel,
   normalizeSubscription,
   platformPackageName,
@@ -58,6 +60,13 @@ test("each channel plugin declares exactly its own provider", async () => {
     assert.equal(plugin.auth.methods[0].keyless, true)
     assert.equal(plugin.auth.methods[0].prompts[0].type, "text")
     assert.equal(plugin.auth.methods[0].prompts[1].type, "select")
+    assert.equal(plugin.auth.methods[0].prompts[2].type, "select")
+    assert.equal(plugin.auth.methods[0].prompts[2].key, "active_probe_interval")
+    assert.deepEqual(
+      plugin.auth.methods[0].prompts[2].options.map((option) => option.value),
+      ["10m", "30m", "1h", "0s"],
+    )
+    assert.equal(plugin.auth.methods[0].prompts.length, 3)
     ids.add(plugin.auth.provider)
   }
   assert.equal(ids.size, 2)
@@ -72,6 +81,44 @@ test("subscriptionOf reads the saved key or metadata", () => {
   assert.equal(_internal.subscriptionOf({ type: "api", key: "https://a.example/sub" }), "https://a.example/sub")
   assert.equal(_internal.subscriptionOf({ metadata: { subscription: "https://b.example/sub" } }), "https://b.example/sub")
   assert.equal(_internal.subscriptionOf(null), "")
+})
+
+test("normalizeActiveProbeInterval parses durations and treats empty as off", () => {
+  assert.equal(normalizeActiveProbeInterval(undefined), "0s")
+  assert.equal(normalizeActiveProbeInterval(""), "0s")
+  assert.equal(normalizeActiveProbeInterval("0"), "0s")
+  assert.equal(normalizeActiveProbeInterval("30m"), "30m")
+  assert.equal(normalizeActiveProbeInterval("1h"), "1h")
+  assert.equal(normalizeActiveProbeInterval("1h30m"), "90m")
+  assert.equal(normalizeActiveProbeInterval("90s"), "90s")
+  assert.equal(normalizeActiveProbeInterval("nope"), null)
+  assert.equal(normalizeActiveProbeInterval("-1m"), null)
+})
+
+test("activeProbeIntervalOf defaults old accounts to 30m", () => {
+  assert.equal(_internal.activeProbeIntervalOf({ metadata: {} }), DEFAULT_ACTIVE_PROBE_INTERVAL)
+  assert.equal(_internal.activeProbeIntervalOf({ metadata: { active_probe_interval: null } }), DEFAULT_ACTIVE_PROBE_INTERVAL)
+  assert.equal(_internal.activeProbeIntervalOf({ metadata: { active_probe_interval: "1h" } }), "1h")
+  assert.equal(_internal.activeProbeIntervalOf({ metadata: { active_probe_interval: "" } }), "0s")
+})
+
+test("active probe interval presets map to metadata", async () => {
+  const plugin = await FreellmOpencodePlugin({ client: {}, directory: tmpdir() })
+  const method = plugin.auth.methods[0]
+  const authorize = (inputs) =>
+    method.authorize({ subscription: "https://example.com/sub.yaml", strategy: "fill-first", ...inputs })
+
+  for (const [choice, want] of [
+    ["10m", "10m"],
+    ["30m", "30m"],
+    ["1h", "1h"],
+    ["0s", "0s"],
+    [undefined, "30m"],
+  ]) {
+    const result = await authorize({ active_probe_interval: choice })
+    assert.equal(result.type, "success")
+    assert.equal(result.metadata.active_probe_interval, want)
+  }
 })
 
 test("platform package names follow the os-arch convention", () => {

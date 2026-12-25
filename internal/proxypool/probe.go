@@ -24,9 +24,6 @@ const (
 	activeProbeDrain = int64(4 << 10)
 	// activeProbeErrorSnippet 是主动探测失败信息里最多带多少字节的响应文本。
 	activeProbeErrorSnippet = 200
-	// healthyRecheck 是健康节点的复检周期：定时健康检查里，超过这个时间没测过的
-	// 健康节点会再测一次，防止节点悄悄失效。
-	healthyRecheck = 30 * time.Minute
 )
 
 // Recheck 立即触发一次健康复检（异步，不阻塞调用方）。
@@ -51,14 +48,18 @@ func (p *Pool) startProbe() {
 	})
 }
 
-// startHealthLoop 启动定时健康检查：死节点冷却到期后重试，健康节点定期复检。
+// startHealthLoop 启动定时健康检查：死节点按间隔重试，健康节点定期复检。
 func (p *Pool) startHealthLoop() {
-	if p.skipProbe || p.healthInterval <= 0 {
+	if p.skipProbe {
 		return
 	}
 	p.healthOnce.Do(func() {
+		tick := p.probeLoopInterval()
+		if tick <= 0 {
+			return
+		}
 		go func() {
-			ticker := time.NewTicker(p.healthInterval)
+			ticker := time.NewTicker(tick)
 			defer ticker.Stop()
 			for {
 				select {
@@ -72,31 +73,107 @@ func (p *Pool) startHealthLoop() {
 	})
 }
 
+// probeLoopInterval 返回健康检查循环的 tick：由 health_check_interval 和
+// active_probe_interval 中较小的非零值决定（两者都关闭时为 0）。tick 再按
+// 该周期切细到最多 1 分钟，避免到期时刻和粗粒度 tick 对不齐时整轮被跳过。
+func (p *Pool) probeLoopInterval() time.Duration {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	base := p.healthInterval
+	if p.activeProbeInterval > 0 && (base <= 0 || p.activeProbeInterval < base) {
+		base = p.activeProbeInterval
+	}
+	if base <= 0 {
+		return 0
+	}
+	tick := base / 10
+	if tick > time.Minute {
+		tick = time.Minute
+	}
+	if tick < time.Second {
+		tick = time.Second
+	}
+	return tick
+}
+
 // needsProbeLocked 判断一个节点是否有任一渠道需要本轮复检（调用方持有 p.mu）。
 func (p *Pool) needsProbeLocked(d model.Dialer, now time.Time) bool {
+	return p.needsProbeInChannelsLocked(d, now, p.channelsLocked(), p.activeChannelsLocked())
+}
+
+// needsProbeInChannelsLocked 是 needsProbeLocked 的主体，channels/activeChannels
+// 由调用方预先算好，避免每节点重复分配。启用主动探测的渠道里，不健康节点也
+// 按 active_probe_interval 限速重试（lastCheck 每次探测都会更新，TLS 失败也
+// 算一次尝试）；未启用主动探测的渠道按 health_check_interval 复检；健康节点
+// 的 TLS 复检按 health_check_interval 走。
+func (p *Pool) needsProbeInChannelsLocked(d model.Dialer, now time.Time, channels []string, activeChannels map[string]bool) bool {
 	key := d.Key()
-	for _, ch := range p.channelsLocked() {
+	for _, ch := range channels {
 		st := p.states[stateKey{channel: ch, key: key}]
 		if st == nil || !st.known {
 			return true
 		}
 		if !st.healthy {
+			if activeChannels[ch] {
+				if intervalDue(now, st.lastCheck, p.activeProbeInterval) {
+					return true
+				}
+				continue
+			}
+			if p.healthInterval > 0 && intervalDue(now, st.lastCheck, p.healthInterval) {
+				return true
+			}
+			continue
+		}
+		if p.healthInterval > 0 && intervalDue(now, st.lastCheck, p.healthInterval) {
 			return true
 		}
-		if now.Sub(st.lastCheck) >= healthyRecheck {
+		if activeChannels[ch] && intervalDue(now, st.lastActive, p.activeProbeInterval) {
 			return true
 		}
 	}
 	return false
 }
 
+// activeChannelsLocked 返回配置了主动探测的渠道集合（调用方持有 p.mu）。
+func (p *Pool) activeChannelsLocked() map[string]bool {
+	if p.activeProbeInterval <= 0 {
+		return nil
+	}
+	targets := p.probeTargets
+	if len(targets) == 0 {
+		targets = defaultProbeTargets
+	}
+	out := make(map[string]bool, len(targets))
+	for _, t := range targets {
+		if t.Active != nil {
+			out[targetChannel(t)] = true
+		}
+	}
+	return out
+}
+
+// intervalDue 判断距上次时间是否已过一个间隔。计时点由调用方记录为实际探测
+// 完成时刻，tick 已切细到最多 1 分钟，所以这里不再提前容忍。
+func intervalDue(now, last time.Time, interval time.Duration) bool {
+	if interval <= 0 {
+		return false
+	}
+	if last.IsZero() {
+		return true
+	}
+	return now.Sub(last) >= interval
+}
+
 // probeDue 挑出「冷却已到期的死节点 + 超过复检周期的健康节点 + 还没测过的节点」重测。
 func (p *Pool) probeDue() {
 	now := time.Now()
 	p.mu.Lock()
+	channels := p.channelsLocked()
+	activeChannels := p.activeChannelsLocked()
 	var targets []model.Dialer
 	for _, d := range p.entries {
-		if p.needsProbeLocked(d, now) {
+		if p.needsProbeInChannelsLocked(d, now, channels, activeChannels) {
 			targets = append(targets, d)
 		}
 	}
@@ -105,7 +182,12 @@ func (p *Pool) probeDue() {
 		return
 	}
 	p.logger.Printf("[proxypool] health check start: targets=%d", len(targets))
-	healthy := p.probeBatch(targets, false)
+	healthy, ran := p.probeBatch(targets, false)
+	if !ran {
+		// 初始探测或订阅刷新的候选探测还在跑；tick 最多 1 分钟，下一轮会重试。
+		p.logger.Printf("[proxypool] health check skipped: another probe batch is running")
+		return
+	}
 	p.logger.Printf("[proxypool] health check done: scanned=%d healthy=%v", len(targets), healthy)
 }
 
@@ -143,7 +225,7 @@ func (p *Pool) closeProbeReadyLocked(channel string) {
 
 func (p *Pool) probeAll(entries []model.Dialer) {
 	started := time.Now()
-	healthy := p.probeBatch(entries, true)
+	healthy, _ := p.probeBatch(entries, true)
 	p.mu.Lock()
 	for _, ch := range p.channelsLocked() {
 		p.closeProbeReadyLocked(ch)
@@ -154,11 +236,12 @@ func (p *Pool) probeAll(entries []model.Dialer) {
 }
 
 // probeBatch 并发探测一批节点，按目标渠道写状态；返回各渠道的健康数量。
+// 上一轮探测还没跑完时返回 ran=false，由调用方决定是否稍后重试。
 // initial 为真时，某渠道一旦出现第一个健康节点就关闭该渠道的 probeReady，
 // 让第一次请求能尽快放行。
-func (p *Pool) probeBatch(entries []model.Dialer, initial bool) map[string]int {
+func (p *Pool) probeBatch(entries []model.Dialer, initial bool) (map[string]int, bool) {
 	if !p.probeRunMu.TryLock() {
-		return map[string]int{} // 上一轮还没跑完，跳过这一轮，避免叠加
+		return nil, false
 	}
 	defer p.probeRunMu.Unlock()
 
@@ -172,7 +255,9 @@ func (p *Pool) probeBatch(entries []model.Dialer, initial bool) map[string]int {
 		go func() {
 			defer wg.Done()
 			for d := range jobs {
-				results := p.probeNode(p.baseCtx, d)
+				gate := p.activeProbeGateFor(d.Key(), time.Now())
+				results := p.probeNodeWith(p.baseCtx, d, gate)
+				finishedAt := time.Now()
 				p.mu.Lock()
 				for _, res := range results {
 					k := stateKey{channel: res.channel, key: d.Key()}
@@ -182,8 +267,20 @@ func (p *Pool) probeBatch(entries []model.Dialer, initial bool) map[string]int {
 						p.states[k] = st
 					}
 					st.known = true
+					st.lastCheck = finishedAt
+					if res.activeAttempted {
+						st.lastActive = finishedAt
+					}
+					if res.skippedActive && res.healthy {
+						// 主动探测间隔未到：只确认了 TLS，保持原有健康判定。
+						if st.healthy {
+							mu.Lock()
+							healthy[res.channel]++
+							mu.Unlock()
+						}
+						continue
+					}
 					st.latency = res.latency
-					st.lastCheck = time.Now()
 					if res.healthy {
 						st.healthy = true
 						delete(p.cooling, k)
@@ -214,7 +311,7 @@ func (p *Pool) probeBatch(entries []model.Dialer, initial bool) map[string]int {
 	}
 	close(jobs)
 	wg.Wait()
-	return healthy
+	return healthy, true
 }
 
 // defaultProbeTargets keeps the historic single-target behavior for callers that
@@ -243,14 +340,63 @@ func (p *Pool) targets() []model.ProbeTarget {
 }
 
 type probeTargetResult struct {
-	channel string
-	healthy bool
-	latency time.Duration
+	channel         string
+	healthy         bool
+	latency         time.Duration
+	activeAttempted bool
+	skippedActive   bool
+}
+
+// activeProbeGate 控制这一轮探测里哪些渠道要发主动探测：enabled 为 false
+// （总开关关闭 / 目标没有 Active）时只做 TLS；due 为 nil 表示所有渠道都到期。
+type activeProbeGate struct {
+	enabled bool
+	due     map[string]bool
+}
+
+func (g activeProbeGate) activeDue(channel string) bool {
+	if !g.enabled {
+		return false
+	}
+	if g.due == nil {
+		return true
+	}
+	return g.due[channel]
+}
+
+// activeProbeGateFor 按节点各渠道的 lastActive 决定本轮是否到期（调用方不持锁）。
+func (p *Pool) activeProbeGateFor(key string, now time.Time) activeProbeGate {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	activeChannels := p.activeChannelsLocked()
+	if len(activeChannels) == 0 {
+		return activeProbeGate{}
+	}
+	due := make(map[string]bool, len(activeChannels))
+	for ch := range activeChannels {
+		st := p.states[stateKey{channel: ch, key: key}]
+		due[ch] = st == nil || intervalDue(now, st.lastActive, p.activeProbeInterval)
+	}
+	return activeProbeGate{enabled: true, due: due}
+}
+
+// candidateActiveGate 用于订阅刷新里的新节点：没有历史状态，到期即全探。
+func (p *Pool) candidateActiveGate() activeProbeGate {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.activeChannelsLocked()) == 0 {
+		return activeProbeGate{}
+	}
+	return activeProbeGate{enabled: true}
 }
 
 // probeNode 先做一次 1.1.1.1 隧道 TLS 握手（失败则所有渠道都判失败），再对每个
 // 探测目标独立做 TLS 可达性 + 可选主动探测，返回每个目标（渠道）各自的结果。
 func (p *Pool) probeNode(ctx context.Context, d model.Dialer) []probeTargetResult {
+	return p.probeNodeWith(ctx, d, activeProbeGate{enabled: true})
+}
+
+func (p *Pool) probeNodeWith(ctx context.Context, d model.Dialer, gate activeProbeGate) []probeTargetResult {
 	targets := p.targets()
 	results := make([]probeTargetResult, len(targets))
 	for i, target := range targets {
@@ -262,19 +408,24 @@ func (p *Pool) probeNode(ctx context.Context, d model.Dialer) []probeTargetResul
 	for i, target := range targets {
 		ch := targetChannel(target)
 		started := time.Now()
-		healthy := true
+		res := probeTargetResult{channel: ch, healthy: true}
 		if err := tlsProbe(ctx, d, target.Addr, target.ServerName, target.Insecure); err != nil {
-			healthy = false
-		} else if target.Active != nil {
-			if err := activeProbe(ctx, d, target); err != nil {
-				p.logger.Printf("[proxypool] active probe failed: channel=%s node=%s err=%v", ch, d.Label(), err)
-				healthy = false
+			res.healthy = false
+		} else if target.Active != nil && gate.enabled {
+			if !gate.activeDue(ch) {
+				res.skippedActive = true
+			} else {
+				res.activeAttempted = true
+				if err := activeProbe(ctx, d, target); err != nil {
+					p.logger.Printf("[proxypool] active probe failed: channel=%s node=%s err=%v", ch, d.Label(), err)
+					res.healthy = false
+				}
 			}
 		}
-		results[i] = probeTargetResult{channel: ch, healthy: healthy}
-		if healthy {
-			results[i].latency = time.Since(started)
+		if res.healthy && !res.skippedActive {
+			res.latency = time.Since(started)
 		}
+		results[i] = res
 	}
 	return results
 }

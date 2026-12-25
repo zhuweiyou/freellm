@@ -38,17 +38,20 @@ var AllChannels = []string{ChannelOpencode, ChannelKilo}
 // request is routed by model. The magpie sidecar sets Channels programmatically
 // to host a single-channel instance per provider.
 type Config struct {
-	Listen                      string         `toml:"listen"`
-	ServerKeys                  []string       `toml:"server_keys"`
-	Subscriptions               []string       `toml:"subscriptions"`
-	Strategy                    model.Strategy `toml:"strategy"`
-	Retry                       int            `toml:"retry"`
-	HealthCheckInterval         time.Duration  `toml:"health_check_interval"`
-	SubscriptionRefreshInterval time.Duration  `toml:"subscription_refresh_interval"`
-	ConnectTimeout              time.Duration  `toml:"connect_timeout"`
-	UpstreamOpencode            string         `toml:"upstream_opencode,omitempty"`
-	UpstreamKilo                string         `toml:"upstream_kilo,omitempty"`
-	LogLevel                    string         `toml:"log_level"`
+	Listen              string         `toml:"listen"`
+	ServerKeys          []string       `toml:"server_keys"`
+	Subscriptions       []string       `toml:"subscriptions"`
+	Strategy            model.Strategy `toml:"strategy"`
+	Retry               int            `toml:"retry"`
+	HealthCheckInterval time.Duration  `toml:"health_check_interval"`
+	// ActiveProbeInterval is how often a node is verified with a real 2xx
+	// inference request; 0 disables the active probe (TLS-only probing).
+	ActiveProbeInterval         time.Duration `toml:"active_probe_interval"`
+	SubscriptionRefreshInterval time.Duration `toml:"subscription_refresh_interval"`
+	ConnectTimeout              time.Duration `toml:"connect_timeout"`
+	UpstreamOpencode            string        `toml:"upstream_opencode,omitempty"`
+	UpstreamKilo                string        `toml:"upstream_kilo,omitempty"`
+	LogLevel                    string        `toml:"log_level"`
 
 	// Channels restricts which channels this gateway mounts. Empty (or omitted)
 	// means all channels. A server sets it from the config file, e.g.
@@ -63,7 +66,8 @@ func Default() Config {
 		Listen:                      "127.0.0.1:8090",
 		Strategy:                    model.StrategyFillFirst,
 		Retry:                       3,
-		HealthCheckInterval:         10 * time.Minute,
+		HealthCheckInterval:         30 * time.Minute,
+		ActiveProbeInterval:         30 * time.Minute,
 		SubscriptionRefreshInterval: 30 * time.Minute,
 		ConnectTimeout:              60 * time.Second,
 		UpstreamOpencode:            DefaultOpencodeBaseURL,
@@ -131,6 +135,9 @@ func Normalize(cfg Config) (Config, error) {
 	}
 	if cfg.HealthCheckInterval < 0 {
 		cfg.HealthCheckInterval = 0
+	}
+	if cfg.ActiveProbeInterval < 0 {
+		cfg.ActiveProbeInterval = 0
 	}
 	if cfg.SubscriptionRefreshInterval < 0 {
 		cfg.SubscriptionRefreshInterval = 0
