@@ -51,6 +51,9 @@ type nodeState struct {
 	known     bool
 	latency   time.Duration
 	lastCheck time.Time
+	// lastActive 是最近一次真正发出主动探测（2xx 校验）的时间；间隔未到
+	// 时只做 TLS 复检，不改写已有健康判定。
+	lastActive time.Time
 }
 
 func normalizeChannel(channel string) string {
@@ -84,13 +87,16 @@ type Pool struct {
 	probeReady     map[string]chan struct{}
 	probeReadyDone map[string]bool
 	probeTargets   []model.ProbeTarget
-	probeRunMu     sync.Mutex
-	firstWait      time.Duration
-	skipProbe      bool
-	healthOnce     sync.Once
-	healthInterval time.Duration
-	refreshOnce    sync.Once
-	refreshEvery   time.Duration
+	// activeProbeInterval 是同一节点同一渠道两次主动探测的最小间隔；
+	// 0 表示不做主动探测（只做 TLS 探测）。
+	activeProbeInterval time.Duration
+	probeRunMu          sync.Mutex
+	firstWait           time.Duration
+	skipProbe           bool
+	healthOnce          sync.Once
+	healthInterval      time.Duration
+	refreshOnce         sync.Once
+	refreshEvery        time.Duration
 
 	mu           sync.Mutex
 	entries      []model.Dialer
@@ -150,6 +156,17 @@ func (p *Pool) Retry() int {
 		return 1
 	}
 	return p.retry
+}
+
+// SetActiveProbeInterval 设置同一节点同一渠道两次主动探测的最小间隔；0 表示
+// 不做主动探测（只做 TLS 探测）。请在 Start 之前调用。
+func (p *Pool) SetActiveProbeInterval(d time.Duration) {
+	if d < 0 {
+		d = 0
+	}
+	p.mu.Lock()
+	p.activeProbeInterval = d
+	p.mu.Unlock()
 }
 
 // Shutdown 停止健康检查/订阅刷新等后台循环，并取消在途探测（幂等）。

@@ -45,6 +45,46 @@ export function normalizeStrategy(value) {
   return strategy === "round-robin" ? "round-robin" : "fill-first"
 }
 
+export const DEFAULT_ACTIVE_PROBE_INTERVAL = "30m"
+
+const DURATION_UNITS_MS = {
+  h: 3600000,
+  m: 60000,
+  s: 1000,
+  ms: 1,
+  us: 0.001,
+  "µs": 0.001,
+  "μs": 0.001,
+  ns: 0.000001,
+}
+
+// normalizeActiveProbeInterval parses Go-style duration strings ("30m", "1h",
+// "1h30m") and returns a canonical string. Empty means 0s (active probe off).
+// Returns null for invalid input.
+export function normalizeActiveProbeInterval(value) {
+  const raw = String(value ?? "").trim().toLowerCase()
+  if (!raw) return "0s"
+  if (raw === "0") return "0s"
+  const pattern = /(\d+(?:\.\d+)?)(ns|us|µs|μs|ms|s|m|h)/g
+  let totalMs = 0
+  let end = 0
+  for (const match of raw.matchAll(pattern)) {
+    if (match.index !== end) return null
+    totalMs += Number(match[1]) * DURATION_UNITS_MS[match[2]]
+    end = match.index + match[0].length
+  }
+  if (end === 0 || end !== raw.length || !Number.isFinite(totalMs) || totalMs < 0) return null
+  return formatDurationMs(totalMs)
+}
+
+function formatDurationMs(ms) {
+  if (ms === 0) return "0s"
+  if (Number.isInteger(ms / 3600000)) return `${ms / 3600000}h`
+  if (Number.isInteger(ms / 60000)) return `${ms / 60000}m`
+  if (Number.isInteger(ms / 1000)) return `${ms / 1000}s`
+  return `${Number(ms.toFixed(6))}ms`
+}
+
 // normalizeChannel maps a channel to the value the Go sidecar expects; anything
 // that is not "kilo" is treated as the default "opencode" channel.
 export function normalizeChannel(value) {
@@ -414,24 +454,39 @@ export class SidecarManager {
 
   // The same subscription can back both channels, so the cache key includes the
   // channel.
-  async ensure(channel, subscription, strategy = "fill-first") {
+  async ensure(channel, subscription, strategy = "fill-first", activeProbeInterval = DEFAULT_ACTIVE_PROBE_INTERVAL) {
     const chan = normalizeChannel(channel)
     const provider = this.chanProvider.get(chan)
     if (await this.#offNow(provider)) throw new Error("provider is off")
     const sub = normalizeSubscription(subscription)
     if (!sub) throw new Error("订阅地址为空或格式不正确")
     const wanted = normalizeStrategy(strategy)
+    const wantedInterval = normalizeActiveProbeInterval(activeProbeInterval)
+    if (!wantedInterval) throw new Error("主动探测间隔格式不正确")
     const key = `${chan}::${sub}`
 
     const cached = this.instances.get(key)
-    if (cached && cached.strategy === wanted && (await this.#instanceHealthy(cached))) return cached
+    if (
+      cached &&
+      cached.strategy === wanted &&
+      cached.activeProbeInterval === wantedInterval &&
+      (await this.#instanceHealthy(cached))
+    ) {
+      return cached
+    }
 
-    const created = await this.#controlCall("POST", "/instances", { channel: chan, subscription: sub, strategy: wanted })
+    const created = await this.#controlCall("POST", "/instances", {
+      channel: chan,
+      subscription: sub,
+      strategy: wanted,
+      active_probe_interval: wantedInterval,
+    })
     const entry = {
       id: String(created.id),
       port: Number(created.port),
       key: String(created.key),
       strategy: String(created.strategy || wanted),
+      activeProbeInterval: wantedInterval,
       channel: String(created.channel || chan),
       subscription: sub,
     }
@@ -447,19 +502,19 @@ export class SidecarManager {
     return res.json()
   }
 
-  async health(channel, subscription, strategy = "fill-first") {
-    const entry = await this.ensure(channel, subscription, strategy)
+  async health(channel, subscription, strategy = "fill-first", activeProbeInterval = DEFAULT_ACTIVE_PROBE_INTERVAL) {
+    const entry = await this.ensure(channel, subscription, strategy, activeProbeInterval)
     return this.#healthOf(entry)
   }
 
-  async restart(channel, subscription, strategy = "fill-first") {
+  async restart(channel, subscription, strategy = "fill-first", activeProbeInterval = DEFAULT_ACTIVE_PROBE_INTERVAL) {
     const chan = normalizeChannel(channel)
     const sub = normalizeSubscription(subscription)
     const key = `${chan}::${sub}`
-    const entry = this.instances.get(key) ?? (await this.ensure(chan, sub, strategy))
+    const entry = this.instances.get(key) ?? (await this.ensure(chan, sub, strategy, activeProbeInterval))
     await this.#controlCall("DELETE", `/instances/${encodeURIComponent(entry.id)}`)
     this.instances.delete(key)
-    const fresh = await this.ensure(chan, sub, strategy)
+    const fresh = await this.ensure(chan, sub, strategy, activeProbeInterval)
     return this.#healthOf(fresh)
   }
 

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zhuweiyou/freellm/internal/model"
 )
@@ -20,16 +21,19 @@ func (i *fakeInstance) Shutdown()    { i.shutdown = true }
 func (i *fakeInstance) Error() error { return i.err }
 
 type fakeFactory struct {
-	started []Spec
-	last    *fakeInstance
-	models  []model.ModelInfo
-	channel string
+	started   []Spec
+	instances []*fakeInstance
+	last      *fakeInstance
+	models    []model.ModelInfo
+	channel   string
 }
 
 func (f *fakeFactory) Start(_ context.Context, spec Spec) (Instance, error) {
 	f.started = append(f.started, spec)
-	f.last = &fakeInstance{}
-	return f.last, nil
+	inst := &fakeInstance{}
+	f.instances = append(f.instances, inst)
+	f.last = inst
+	return inst, nil
 }
 
 func (f *fakeFactory) Models(channel string) ([]model.ModelInfo, error) {
@@ -74,7 +78,10 @@ func TestServerCreateListRemove(t *testing.T) {
 	if created.Channel != "kilo" || created.Strategy != model.StrategyRoundRobin || created.ID == "" || created.Port == 0 {
 		t.Fatalf("created response = %+v", created)
 	}
-	if len(factory.started) != 1 || factory.started[0].Strategy != model.StrategyRoundRobin {
+	if created.ActiveProbeInterval != "30m0s" {
+		t.Fatalf("created active_probe_interval = %q, want 30m0s", created.ActiveProbeInterval)
+	}
+	if len(factory.started) != 1 || factory.started[0].Strategy != model.StrategyRoundRobin || factory.started[0].ActiveProbeInterval != 30*time.Minute {
 		t.Fatalf("factory specs = %+v", factory.started)
 	}
 
@@ -106,6 +113,74 @@ func TestServerRejectsUnknownChannel(t *testing.T) {
 	server.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400", rec.Code)
+	}
+}
+
+func TestServerActiveProbeInterval(t *testing.T) {
+	factory := &fakeFactory{}
+	server := NewServer(context.Background(), "control-key", factory)
+	handler := server.Handler()
+	post := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/instances", strings.NewReader(body))
+		req.Header.Set("x-magpie-key", "control-key")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	rec := post(`{"channel":"opencode","subscription":"https://example.com/sub.yaml","strategy":"fill-first","active_probe_interval":"1h"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var created InstanceResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	if created.ActiveProbeInterval != "1h0m0s" {
+		t.Fatalf("response active_probe_interval = %q, want 1h0m0s", created.ActiveProbeInterval)
+	}
+	if len(factory.started) != 1 || factory.started[0].ActiveProbeInterval != time.Hour {
+		t.Fatalf("factory specs = %+v", factory.started)
+	}
+
+	// Changing the interval replaces the existing instance.
+	rec = post(`{"channel":"opencode","subscription":"https://example.com/sub.yaml","strategy":"fill-first","active_probe_interval":"0s"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("replace status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if len(factory.started) != 2 || factory.started[1].ActiveProbeInterval != 0 {
+		t.Fatalf("factory specs after change = %+v", factory.started)
+	}
+	if len(factory.instances) != 2 || !factory.instances[0].shutdown {
+		t.Fatal("previous instance was not shut down")
+	}
+
+	// Omitted field keeps the default (30m) for older plugins.
+	rec = post(`{"channel":"opencode","subscription":"https://example.com/other.yaml","strategy":"fill-first"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("default status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if factory.started[len(factory.started)-1].ActiveProbeInterval != 30*time.Minute {
+		t.Fatalf("default interval spec = %+v", factory.started[len(factory.started)-1])
+	}
+
+	// Invalid durations are rejected before an instance starts.
+	before := len(factory.started)
+	rec = post(`{"channel":"opencode","subscription":"https://example.com/bad.yaml","strategy":"fill-first","active_probe_interval":"oops"}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid interval status = %d, want 400", rec.Code)
+	}
+	if len(factory.started) != before {
+		t.Fatalf("invalid interval started %d instance(s)", len(factory.started)-before)
+	}
+
+	// Explicit empty string means off (0s), matching the plugin's custom prompt.
+	rec = post(`{"channel":"opencode","subscription":"https://example.com/empty.yaml","strategy":"fill-first","active_probe_interval":""}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("empty interval status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if got := factory.started[len(factory.started)-1].ActiveProbeInterval; got != 0 {
+		t.Fatalf("empty interval spec = %s, want 0", got)
 	}
 }
 

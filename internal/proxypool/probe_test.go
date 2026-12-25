@@ -140,6 +140,7 @@ func TestProbeBatchMarksNodeUnhealthyWhenActiveProbeFails(t *testing.T) {
 	pool := New(nil, 0, 0, model.StrategyFillFirst, nil)
 	t.Cleanup(pool.Shutdown)
 	pool.entries = []model.Dialer{node}
+	pool.SetActiveProbeInterval(30 * time.Minute)
 	pool.SetProbeTargets([]model.ProbeTarget{probeTargetFor(server, probeRequest())})
 
 	if healthy := pool.probeBatch([]model.Dialer{node}, false); healthy[model.ChannelOpencode] != 0 {
@@ -218,6 +219,7 @@ func TestProbeBatchIsolatesChannels(t *testing.T) {
 	t.Cleanup(pool.Shutdown)
 	pool.entries = []model.Dialer{node}
 	pool.loaded = true
+	pool.SetActiveProbeInterval(30 * time.Minute)
 	pool.SetProbeTargets([]model.ProbeTarget{
 		probeTargetForChannel(server, model.ChannelKilo, nil),
 		probeTargetForChannel(server, model.ChannelOpencode, probeRequest()),
@@ -248,6 +250,83 @@ func TestProbeBatchIsolatesChannels(t *testing.T) {
 	}
 	if nodes := pool.NodesForChannel(model.ChannelKilo, "healthy"); len(nodes) != 1 {
 		t.Fatalf("kilo healthy nodes = %d, want 1", len(nodes))
+	}
+}
+
+func TestProbeBatchSkipsActiveProbeUntilIntervalDue(t *testing.T) {
+	var hits atomic.Int32
+	server := newProbeServer(t, func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	})
+	node := &dialToServer{label: "node-a", addr: server.Listener.Addr().String()}
+	pool := New(nil, 0, 0, model.StrategyFillFirst, nil)
+	t.Cleanup(pool.Shutdown)
+	pool.SetActiveProbeInterval(30 * time.Minute)
+	pool.SetProbeTargets([]model.ProbeTarget{probeTargetFor(server, probeRequest())})
+
+	now := time.Now()
+	k := stateKey{channel: model.ChannelOpencode, key: node.Key()}
+	pool.states[k] = &nodeState{known: true, healthy: true, lastCheck: now, lastActive: now}
+
+	pool.probeBatch([]model.Dialer{node}, false)
+	if hits.Load() != 0 {
+		t.Fatalf("active probe requests = %d before interval due, want 0", hits.Load())
+	}
+	pool.mu.Lock()
+	st := pool.states[k]
+	if !st.healthy {
+		t.Error("TLS-only recheck cleared an existing healthy state")
+	}
+	st.lastActive = now.Add(-31 * time.Minute)
+	st.lastCheck = now
+	pool.mu.Unlock()
+
+	pool.probeBatch([]model.Dialer{node}, false)
+	if hits.Load() != 1 {
+		t.Fatalf("active probe requests = %d after interval due, want 1", hits.Load())
+	}
+}
+
+func TestProbeBatchActiveDisabledWhenIntervalZero(t *testing.T) {
+	var hits atomic.Int32
+	server := newProbeServer(t, func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	})
+	node := &dialToServer{label: "node-a", addr: server.Listener.Addr().String()}
+	pool := New(nil, 0, 0, model.StrategyFillFirst, nil)
+	t.Cleanup(pool.Shutdown)
+	pool.SetActiveProbeInterval(0)
+	pool.SetProbeTargets([]model.ProbeTarget{probeTargetFor(server, probeRequest())})
+
+	healthy := pool.probeBatch([]model.Dialer{node}, false)
+	if healthy[model.ChannelOpencode] != 1 {
+		t.Fatalf("TLS-only healthy = %v, want opencode 1", healthy)
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("active probe requests = %d with interval 0, want 0", hits.Load())
+	}
+}
+
+func TestNeedsProbeTracksActiveProbeInterval(t *testing.T) {
+	pool := New(nil, 0, 0, model.StrategyFillFirst, nil)
+	t.Cleanup(pool.Shutdown)
+	pool.SetActiveProbeInterval(30 * time.Minute)
+	pool.SetProbeTargets([]model.ProbeTarget{{
+		Channel: model.ChannelOpencode,
+		Active:  probeRequest(),
+	}})
+	node := &dialToServer{label: "node-a", addr: "127.0.0.1:1"}
+	k := stateKey{channel: model.ChannelOpencode, key: node.Key()}
+	now := time.Now()
+	pool.states[k] = &nodeState{known: true, healthy: true, lastCheck: now, lastActive: now.Add(-time.Minute)}
+	if pool.needsProbeLocked(node, now) {
+		t.Fatal("healthy node with fresh active probe should not be due")
+	}
+	pool.states[k].lastActive = now.Add(-31 * time.Minute)
+	if !pool.needsProbeLocked(node, now) {
+		t.Fatal("healthy node with expired active probe should be due")
 	}
 }
 

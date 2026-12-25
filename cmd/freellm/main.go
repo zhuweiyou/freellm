@@ -73,6 +73,7 @@ func assemble(ctx context.Context, cfg config.Config, logger *slog.Logger, prefi
 	)
 	pool.SetRetry(cfg.Retry)
 	pool.SetProbeTargets(probeTargets(cfg, channels))
+	pool.SetActiveProbeInterval(cfg.ActiveProbeInterval)
 	if err := pool.Start(ctx); err != nil {
 		return nil, nil, nil, err
 	}
@@ -115,23 +116,29 @@ func assemble(ctx context.Context, cfg config.Config, logger *slog.Logger, prefi
 }
 
 // probeTargets 返回各已挂载渠道的上游 TLS 探测目标：每个渠道取各自配置的
-// 上游 base URL。两个渠道的目标都带主动探测（opencode 用 big-pickle，kilo 用
-// kilo-auto/free），节点要上游真的回 2xx 才算健康。
+// 上游 base URL。active_probe_interval > 0 时目标带主动探测（opencode 用
+// big-pickle，kilo 用 kilo-auto/free），节点要上游真的回 2xx 才算健康；
+// 间隔为 0 时只做 TLS 探测。
 func probeTargets(cfg config.Config, channels []string) []model.ProbeTarget {
+	active := cfg.ActiveProbeInterval > 0
 	var targets []model.ProbeTarget
 	for _, channel := range channels {
 		switch channel {
 		case config.ChannelOpencode:
 			if target, ok := probeTargetFromURL(cfg.UpstreamOpencode); ok {
 				target.Channel = config.ChannelOpencode
-				target.Active = opencode.NewActiveProbe(cfg.UpstreamOpencode)
-				target.Transport = opencode.NewProbeTransport
+				if active {
+					target.Active = opencode.NewActiveProbe(cfg.UpstreamOpencode)
+					target.Transport = opencode.NewProbeTransport
+				}
 				targets = append(targets, target)
 			}
 		case config.ChannelKilo:
 			if target, ok := probeTargetFromURL(cfg.UpstreamKilo); ok {
 				target.Channel = config.ChannelKilo
-				target.Active = kilo.NewActiveProbe(cfg.UpstreamKilo)
+				if active {
+					target.Active = kilo.NewActiveProbe(cfg.UpstreamKilo)
+				}
 				targets = append(targets, target)
 			}
 		}

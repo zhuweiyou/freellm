@@ -90,7 +90,9 @@ internal/
 
 **健康检查按渠道选目标**（`cmd/freellm/main.go` 的 `probeTargets` 组装）：节点探测只探**已启用渠道**的上游——opencode 使用
 `cfg.UpstreamOpencode` 的 host，kilo 使用 `cfg.UpstreamKilo` 的 host（仍先做 `1.1.1.1:443` 验隧道），
-通过 `pool.SetProbeTargets` 注入 `[]model.ProbeTarget`。opencode 目标还带**主动探测**（`ProbeTarget.Active`，见
+通过 `pool.SetProbeTargets` 注入 `[]model.ProbeTarget`，并通过 `pool.SetActiveProbeInterval(cfg.ActiveProbeInterval)`
+设置主动探测间隔。`active_probe_interval` 默认 `30m`；`"0s"` 时 `probeTargets` 不挂 `Active`，只做 TLS 探测。
+opencode 目标还带**主动探测**（`ProbeTarget.Active`，见
 `internal/opencode/probe.go`）：TLS 通过后经该节点向匿名上游发一次最小 chat completion（模型固定 `big-pickle`，
 请求由子模块导出的 `ocproxy.AnonymousProbeRequest` 构造，与真实匿名流量同形；传输用同款 Bun 指纹传输
 `ocproxy.NewBunRoundTripper`，经 `ProbeTarget.Transport` 注入——普通 `http.Transport` 会被匿名免费层按客户端指纹
@@ -102,9 +104,11 @@ chat completion（与真实流量同款的匿名头与 body 整形），kilo 不
 **健康状态按渠道隔离**：`ProbeTarget.Channel` 标明目标所属渠道；`Pool` 的 states/cooling 以
 `(channel, nodeKey)` 为键，fill-first 的 current 与 round-robin 的 next 也按渠道分开。`probeNode` 先做
 `1.1.1.1:443` 隧道检查（失败则所有渠道都判失败），再对每个目标独立探测；某个渠道的主动探测失败只影响该渠道的
-健康与冷却。`transport.NodePool` 的 `Take(ctx, channel)` / `Report(node, channel, status)` 显式带渠道
+健康与冷却。`nodeState.lastActive` 记录每个 `(channel, node)` 上次主动探测时间，`intervalDue` 判断是否到期；
+未到期时只做 TLS 复检、不覆盖既有健康判定。`transport.NodePool` 的 `Take(ctx, channel)` / `Report(node, channel, status)` 显式带渠道
 （`opencode.NewClients` 固定 `opencode`，kilo 的 HTTP client 固定 `kilo`）。订阅刷新时任一启用渠道的新池健康数
-为 0 就保留旧池。
+为 0 就保留旧池；刷新只探测新增节点，同一节点按 `Dialer.Key()` 复用旧 `nodeState`（保留 `healthy` / `lastCheck` /
+`lastActive` / 冷却），因此刷新不会重置已有节点的探测计时。
 
 ## 4. opencode 渠道
 
@@ -168,7 +172,9 @@ chat completion（与真实流量同款的匿名头与 body 整形），kilo 不
 | `subscriptions` | 订阅地址/本地路径（可多个）：Clash YAML、Surge、Quantumult X、sing-box JSON、ssd://、base64 或明文 URI 列表、纯文本 |
 | `strategy` | `fill-first` / `round-robin` |
 | `retry` | 单请求最多尝试节点数 |
-| `health_check_interval` / `subscription_refresh_interval` | 健康检查 / 订阅刷新间隔，Go duration 字符串（如 `"10m"` / `"30m"`），`"0s"` 关闭 |
+| `health_check_interval` | 健康检查（隧道 + 上游 TLS）间隔，Go duration 字符串（如 `"30s"` / `"30m"`），默认 `"30m"`；`"0s"` 关闭定时健康检查 |
+| `active_probe_interval` | 主动探测（2xx 校验）间隔，Go duration 字符串（如 `"30m"` / `"1h"`），默认 `"30m"`；`"0s"` 关闭主动探测，只做 TLS |
+| `subscription_refresh_interval` | 订阅刷新间隔，Go duration 字符串（如 `"30m"`），默认 `"30m"`；`"0s"` 关闭 |
 | `connect_timeout` | 建连超时，Go duration 字符串（如 `"60s"`） |
 | `upstream_opencode` | 可选，覆盖 opencode 匿名上游（默认 `https://opencode.ai/inference`，测试/镜像用） |
 | `upstream_kilo` | 可选，覆盖 kilo 上游（默认 `https://ai-gateway.kilo.ai/api/v1`） |
@@ -191,9 +197,10 @@ TOML 解码并拒绝未识别字段，写错字段会报错。
   `FreellmOpencodePlugin` 和 `FreellmKiloPlugin`，对应 provider id `freellm-opencode` / `freellm-kilo`。
 - `CHANNELS` 表：每个渠道的 `id` / `name` / `sidecar`（传给 Go 的 channel 值）/ `icon`。**不含任何模型数据**。
 - 共享一个 `SidecarManager`（按 directory 缓存），一个控制进程承载所有实例。
-- `sidecar.mjs`：`ensure(channel, subscription, strategy)` 以 `channel::subscription` 为键，POST
-  `/instances {channel, subscription, strategy}` 拿到某个 loopback 端口的网关实例；`health/restart/stop`
-  同理带 channel。控制进程可被新插件 host 通过 `magpie-freellm/magpie-freellm-control.v1.json` 认领。
+- `sidecar.mjs`：`ensure(channel, subscription, strategy, activeProbeInterval)` 以 `channel::subscription` 为键，POST
+  `/instances {channel, subscription, strategy, active_probe_interval}` 拿到某个 loopback 端口的网关实例；`health/restart/stop`
+  同理带 channel。控制端对 `active_probe_interval`（Go duration 字符串）做校验，省略时默认 `30m`；响应带规范化后的
+  `active_probe_interval`。控制进程可被新插件 host 通过 `magpie-freellm/magpie-freellm-control.v1.json` 认领。
 - 控制端 `GET /models?channel=opencode|kilo` 直接返回该渠道内置的 magpie 模型表，不需要实例或订阅，
   因此模型列表不依赖网络；`provider.models()` 走这个接口。
 - `sidecar.mjs` 的二进制定位：优先 `FREELLM_BIN`，其次 npm 平台包
@@ -201,7 +208,7 @@ TOML 解码并拒绝未识别字段，写错字段会报错。
   仓库根 `bin/` 和 `PATH`。
 - `models.mjs`：只有 `read(control, channel)`，`fetch` 控制端的 `/models?channel=...` 并原样返回 Go 生成的
   magpie 模型表。**没有任何模型名/上下文/形状逻辑**（数据在各渠道 `models.go`，形状转换在 `internal/catalog`）。
-- 账号 = 一个订阅（Clash YAML、Surge、Quantumult X、sing-box、ssd://、URI 列表、纯文本）；`auth.methods[0]` 是 keyless 的订阅输入 + 策略选择，无 channel 选择。
+- 账号 = 一个订阅（Clash YAML、Surge、Quantumult X、sing-box、ssd://、URI 列表、纯文本）；`auth.methods[0]` 是 keyless 的订阅输入 + 策略选择 + 主动探测间隔选择（`10m` / `30m` 建议 / `1h` / `0s` 关闭），无 channel 选择。主动探测间隔保存在账号 `metadata.active_probe_interval`，旧账号缺省按 `30m`。
 
 ## 10. 构建 / 测试
 
