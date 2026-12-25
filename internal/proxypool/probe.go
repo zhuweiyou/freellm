@@ -24,9 +24,6 @@ const (
 	activeProbeDrain = int64(4 << 10)
 	// activeProbeErrorSnippet 是主动探测失败信息里最多带多少字节的响应文本。
 	activeProbeErrorSnippet = 200
-	// healthyRecheck 是健康节点的复检周期：定时健康检查里，超过这个时间没测过的
-	// 健康节点会再测一次，防止节点悄悄失效。
-	healthyRecheck = 30 * time.Minute
 )
 
 // Recheck 立即触发一次健康复检（异步，不阻塞调用方）。
@@ -107,7 +104,8 @@ func (p *Pool) needsProbeLocked(d model.Dialer, now time.Time) bool {
 // needsProbeInChannelsLocked 是 needsProbeLocked 的主体，channels/activeChannels
 // 由调用方预先算好，避免每节点重复分配。启用主动探测的渠道里，不健康节点也
 // 按 active_probe_interval 限速重试（lastCheck 每次探测都会更新，TLS 失败也
-// 算一次尝试）；未启用主动探测的渠道按 health_check_interval 复检。
+// 算一次尝试）；未启用主动探测的渠道按 health_check_interval 复检；健康节点
+// 的 TLS 复检按 health_check_interval 走。
 func (p *Pool) needsProbeInChannelsLocked(d model.Dialer, now time.Time, channels []string, activeChannels map[string]bool) bool {
 	key := d.Key()
 	for _, ch := range channels {
@@ -127,14 +125,8 @@ func (p *Pool) needsProbeInChannelsLocked(d model.Dialer, now time.Time, channel
 			}
 			continue
 		}
-		if p.healthInterval > 0 {
-			recheck := healthyRecheck
-			if p.healthInterval > recheck {
-				recheck = p.healthInterval
-			}
-			if intervalDue(now, st.lastCheck, recheck) {
-				return true
-			}
+		if p.healthInterval > 0 && intervalDue(now, st.lastCheck, p.healthInterval) {
+			return true
 		}
 		if activeChannels[ch] && intervalDue(now, st.lastActive, p.activeProbeInterval) {
 			return true

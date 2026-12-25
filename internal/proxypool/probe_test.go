@@ -364,11 +364,11 @@ func TestNeedsProbeTracksActiveProbeInterval(t *testing.T) {
 	if !pool.needsProbeLocked(node, now) {
 		t.Fatal("healthy node with expired active probe should be due")
 	}
-	// health_check_interval=0 时不能仅凭 healthyRecheck 复检健康节点。
+	// health_check_interval=0 时不能按健康检查周期复检健康节点。
 	pool.states[k].lastActive = now.Add(-time.Minute)
 	pool.states[k].lastCheck = now.Add(-31 * time.Minute)
 	if pool.needsProbeLocked(node, now) {
-		t.Fatal("health_check_interval=0 should not recheck healthy nodes by healthyRecheck")
+		t.Fatal("health_check_interval=0 should not recheck healthy nodes by health interval")
 	}
 	// 不健康节点按 active 间隔限速；TLS 失败没有 lastActive，也不能每 tick 重试。
 	pool.states[k] = &nodeState{known: true, healthy: false, lastCheck: now.Add(-time.Minute), lastActive: time.Time{}}
@@ -378,6 +378,24 @@ func TestNeedsProbeTracksActiveProbeInterval(t *testing.T) {
 	pool.states[k].lastCheck = now.Add(-31 * time.Minute)
 	if !pool.needsProbeLocked(node, now) {
 		t.Fatal("unhealthy node with expired lastCheck should be due")
+	}
+}
+
+func TestNeedsProbeHealthyUsesHealthInterval(t *testing.T) {
+	pool := New(nil, 10*time.Minute, 0, model.StrategyFillFirst, nil)
+	t.Cleanup(pool.Shutdown)
+	pool.SetActiveProbeInterval(0)
+	pool.SetProbeTargets([]model.ProbeTarget{{Channel: model.ChannelOpencode}})
+	node := &dialToServer{label: "node-a", addr: "127.0.0.1:1"}
+	k := stateKey{channel: model.ChannelOpencode, key: node.Key()}
+	now := time.Now()
+	pool.states[k] = &nodeState{known: true, healthy: true, lastCheck: now.Add(-9 * time.Minute)}
+	if pool.needsProbeLocked(node, now) {
+		t.Fatal("healthy node should not be due before health_check_interval")
+	}
+	pool.states[k].lastCheck = now.Add(-11 * time.Minute)
+	if !pool.needsProbeLocked(node, now) {
+		t.Fatal("healthy node should be due after health_check_interval")
 	}
 }
 
