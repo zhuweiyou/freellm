@@ -24,6 +24,20 @@ type Config struct {
 	UpstreamOpencode string
 	Retry            int
 	LogLevel         string
+
+	// WarpEnabled carries the anonymous free lane over the userspace WARP
+	// egress pool instead of the subscription's proxy nodes. The upstream free
+	// tier refuses an egress address permanently once it is spent, so a fixed
+	// subscription runs out; WARP can mint replacement exits.
+	WarpEnabled bool
+	// WarpPoolSize is the upper bound on WARP exits; zero means the opencode2api
+	// default.
+	WarpPoolSize int
+	// WarpStack is "ipv6" (default) or "ipv4".
+	WarpStack string
+	// WarpSourceIPv6 is the outer IPv6 prefix each exit binds to. Rotating it is
+	// what gives a replacement exit a new public egress.
+	WarpSourceIPv6 string
 }
 
 // gatewayBuildMu serializes the process-wide transport factory installation
@@ -50,6 +64,10 @@ func New(cfg Config, pool transport.NodePool, connectTimeout time.Duration, logg
 		UpstreamAnonymous: cfg.UpstreamOpencode,
 		Retry:             cfg.Retry,
 		LogLevel:          cfg.LogLevel,
+		WarpEnabled:       cfg.WarpEnabled,
+		WarpPoolSize:      cfg.WarpPoolSize,
+		WarpStack:         cfg.WarpStack,
+		WarpSourceIPv6:    cfg.WarpSourceIPv6,
 	}, logger)
 	if err != nil {
 		return nil, fmt.Errorf("opencode gateway initialization: %w", err)

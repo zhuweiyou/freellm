@@ -4,6 +4,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -49,6 +50,21 @@ type Config struct {
 	UpstreamOpencode            string         `toml:"upstream_opencode,omitempty"`
 	UpstreamKilo                string         `toml:"upstream_kilo,omitempty"`
 	LogLevel                    string         `toml:"log_level"`
+
+	// WarpEnabled routes the opencode anonymous free lane through the userspace
+	// WARP egress pool instead of the subscription's proxy nodes. Leave it off
+	// (the default) to keep the old behaviour: every request leaves through a
+	// proxy node of the subscription.
+	WarpEnabled bool `toml:"warp_enabled,omitempty"`
+	// WarpPoolSize bounds the number of WARP exits kept registered. Zero means
+	// the opencode2api default (2).
+	WarpPoolSize int `toml:"warp_pool_size,omitempty"`
+	// WarpStack is the tunnel address family: "ipv6" (default) or "ipv4".
+	WarpStack string `toml:"warp_stack,omitempty"`
+	// WarpSourceIPv6 is an outer IPv6 prefix (usually a routed /64) each WARP
+	// exit binds its WireGuard socket to. Rotating the source is what gives a
+	// replacement exit a new public egress instead of reusing a spent one.
+	WarpSourceIPv6 string `toml:"warp_source_ipv6,omitempty"`
 
 	// Channels restricts which channels this gateway mounts. Empty (or omitted)
 	// means all channels. A server sets it from the config file, e.g.
@@ -146,6 +162,27 @@ func Normalize(cfg Config) (Config, error) {
 		cfg.UpstreamKilo = defaults.UpstreamKilo
 	}
 	cfg.UpstreamKilo = strings.TrimRight(strings.TrimSpace(cfg.UpstreamKilo), "/")
+
+	// WARP tuning is only meaningful with the switch on, but validate it either
+	// way so a typo is reported instead of silently ignored once it is enabled.
+	cfg.WarpStack = strings.ToLower(strings.TrimSpace(cfg.WarpStack))
+	switch cfg.WarpStack {
+	case "", "ipv6", "ipv4":
+	default:
+		return Config{}, fmt.Errorf("warp_stack: unknown stack %q (valid: ipv6, ipv4)", cfg.WarpStack)
+	}
+	if cfg.WarpPoolSize < 0 {
+		return Config{}, errors.New("warp_pool_size must not be negative")
+	}
+	if cfg.WarpPoolSize > 32 {
+		cfg.WarpPoolSize = 32
+	}
+	cfg.WarpSourceIPv6 = strings.TrimSpace(cfg.WarpSourceIPv6)
+	if cfg.WarpSourceIPv6 != "" {
+		if _, err := netip.ParsePrefix(cfg.WarpSourceIPv6); err != nil {
+			return Config{}, fmt.Errorf("warp_source_ipv6: %w", err)
+		}
+	}
 	return cfg, nil
 }
 

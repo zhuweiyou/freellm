@@ -87,6 +87,10 @@ func assemble(ctx context.Context, cfg config.Config, logger *slog.Logger, prefi
 			UpstreamOpencode: cfg.UpstreamOpencode,
 			Retry:            cfg.Retry,
 			LogLevel:         cfg.LogLevel,
+			WarpEnabled:      cfg.WarpEnabled,
+			WarpPoolSize:     cfg.WarpPoolSize,
+			WarpStack:        cfg.WarpStack,
+			WarpSourceIPv6:   cfg.WarpSourceIPv6,
 		}, pool, cfg.ConnectTimeout, logger)
 		if err != nil {
 			pool.Shutdown()
